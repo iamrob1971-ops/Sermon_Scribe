@@ -1443,6 +1443,75 @@ var SITE_PATH = "/sites/Bible_App";
     }
     return outArr;
   }
+  // Sermon-only scripture selection and overflow handling.
+  var excludedSermonRefs = new Set();
+  var SERMON_REF_LIMIT = 255;
+  function selectedSermonRefs() {
+    return findRefs(page.value).filter(function(ref){return !excludedSermonRefs.has(ref.toLowerCase());});
+  }
+  function mergeSermonRefs() {
+    var seen = new Set(), result = [];
+    Array.from(arguments).flat().forEach(function(value){
+      String(value || '').split(/,\s*/).forEach(function(ref){
+        ref = ref.trim();
+        var key = ref.toLowerCase();
+        if (ref && !seen.has(key) && !excludedSermonRefs.has(key)) {
+          seen.add(key); result.push(ref);
+        }
+      });
+    });
+    return result;
+  }
+  function fitSermonRefs(refs) {
+    var kept = [];
+    refs.forEach(function(ref){
+      if (kept.concat(ref).join(', ').length <= SERMON_REF_LIMIT) kept.push(ref);
+    });
+    return kept.join(', ');
+  }
+  function unpackSermonIndex(html) {
+    var root = document.createElement('div'), refs = [];
+    root.innerHTML = html || '';
+    var changed = false;
+    Array.from(root.querySelectorAll('h3')).forEach(function(h){
+      if (h.textContent.trim() !== 'Scripture References — Complete Index') return;
+      var p = h.nextElementSibling;
+      if (!p || p.tagName !== 'P') return;
+      refs.push(p.textContent.trim());
+      p.remove(); h.remove(); changed = true;
+    });
+    return {html: changed ? root.innerHTML : (html || ''), refs: refs};
+  }
+  function prepareSermonReferenceSave(summary, refs) {
+    var unpacked = unpackSermonIndex(summary);
+    var all = mergeSermonRefs(refs, unpacked.refs);
+    var shortRefs = fitSermonRefs(all);
+    var full = all.join(', ');
+    var html = unpacked.html;
+    if (full.length > SERMON_REF_LIMIT) {
+      html += '<h3>Scripture References — Complete Index</h3><p>' + esc(full) + '</p>';
+      logSync('Scripture_Reference: ' + shortRefs.length + '/255 characters; all ' +
+        all.length + ' selected references preserved in KeyHighlights_HTML (full index: ' + full.length + ' characters).');
+    } else {
+      logSync('Scripture_Reference: ' + shortRefs.length + '/255 characters (' + all.length + ' references).');
+    }
+    return {html: html, metadata: shortRefs};
+  }
+  function logSermonPayload(fields) {
+    logSync('Field lengths: ' + Object.keys(fields).map(function(key){
+      return key + '=' + String(fields[key] == null ? '' : fields[key]).length;
+    }).join(' | '));
+  }
+  function sermonGraphError(response, data, label) {
+    var error = data && data.error || {};
+    var details = error.innerError || error.innererror || {};
+    var requestId = response.headers.get('request-id') || details['request-id'] || '';
+    return new Error(label + ' HTTP ' + response.status + ' ' + (error.code || '') +
+      ': ' + (error.message || response.statusText || 'Request failed') +
+      (error.details ? ' | details: ' + JSON.stringify(error.details) : '') +
+      (details.code ? ' | inner code: ' + details.code : '') +
+      (requestId ? ' | request-id: ' + requestId : ''));
+  }
   /* Verse hover reads the user's own SharePoint Bible_VerseText_Wide.
      BookNum is assumed to follow the conventional 1–66 Protestant order;
      actual BookNum, Chapter, Verse, and text fields must be provisioned.
@@ -1817,7 +1886,25 @@ var SITE_PATH = "/sites/Bible_App";
     labelStack.appendChild(versionRow);
     ribbon.appendChild(labelStack);
 
-    var items = findRefs(page.value);
+    var items = mode === 'sermon' ? selectedSermonRefs() : findRefs(page.value);
+    if (mode === 'sermon' && findRefs(page.value).length) {
+      var controls = document.createElement('div');
+      controls.style.cssText = 'display:flex;gap:4px;align-items:center;flex-shrink:0';
+      var clear = document.createElement('button');
+      clear.type = 'button'; clear.className = 'verse-version-btn';
+      clear.textContent = 'Clear all'; clear.disabled = !items.length;
+      clear.title = 'Exclude all currently detected references from sermon metadata';
+      clear.onclick = function(){
+        findRefs(page.value).forEach(function(ref){excludedSermonRefs.add(ref.toLowerCase());});
+        renderRibbon(); scheduleSave();
+      };
+      var restore = document.createElement('button');
+      restore.type = 'button'; restore.className = 'verse-version-btn';
+      restore.textContent = 'Restore'; restore.disabled = !excludedSermonRefs.size;
+      restore.title = 'Restore all excluded references';
+      restore.onclick = function(){excludedSermonRefs.clear(); renderRibbon(); scheduleSave();};
+      controls.append(clear, restore); ribbon.appendChild(controls);
+    }
     if (!items.length) {
       ribbon.insertAdjacentHTML('beforeend',
         '<span class="empty">Scriptures appear here as referenced.</span>');
@@ -1832,7 +1919,18 @@ var SITE_PATH = "/sites/Bible_App";
       el.textContent = reference;
       el.dataset.scriptureRef = reference;
       el.className = 'chip';
-      ribbon.appendChild(el);
+      if (mode !== 'sermon') { ribbon.appendChild(el); return; }
+      var chip = document.createElement('span');
+      chip.style.cssText = 'display:inline-flex;align-items:center;gap:2px;flex-shrink:0';
+      var remove = document.createElement('button');
+      remove.type = 'button'; remove.className = 'verse-version-btn';
+      remove.textContent = '×'; remove.title = 'Remove ' + reference;
+      remove.setAttribute('aria-label', 'Remove ' + reference);
+      remove.onclick = function(){
+        excludedSermonRefs.add(reference.toLowerCase());
+        renderRibbon(); scheduleSave();
+      };
+      chip.append(el, remove); ribbon.appendChild(chip);
     });
   }
 
@@ -1853,6 +1951,7 @@ var SITE_PATH = "/sites/Bible_App";
   };
 
   $('sampleBtn').addEventListener('click',function(){
+    excludedSermonRefs.clear();
     page.value=SAMPLES[mode];
     $('title').value=$('title').value||(mode==='sermon'?'Sample Message (Romans 8)':'October 6 At God\'s Bidding');
     setStatus('Sample loaded',false);
@@ -3441,6 +3540,7 @@ var SITE_PATH = "/sites/Bible_App";
 
   $('clearBtn').addEventListener('click',function(){
     if(!confirm('Clear transcript, snips, and notes?'))return;
+    excludedSermonRefs.clear();
     page.value='';interim='';seconds=0;lastResultAt=0;$('timer').textContent='0:00';
     out.innerHTML='';
     pageAttachedImages = [];
@@ -4390,6 +4490,7 @@ function htmlToPlainText(html) {
       if(!r.ok) throw new Error(d.error && d.error.message || ('Topic #' + topicId + ' not found'));
 
       var fields = d.fields || {};
+      excludedSermonRefs.clear();
       if (fields.Title) $('title').value = fields.Title;
       
       if (fields.Theme_Name) {
@@ -4556,9 +4657,9 @@ function htmlToPlainText(html) {
     var titleVal = $('title').value.trim() || ('Study Entry — ' + new Date().toLocaleDateString());
     var isCustomTheme = ($('themeSelect').value === '_custom');
     var themeName = getActiveTheme();
-    var scriptures = findRefs(page.value).join(', ');
+    var scriptures = selectedSermonRefs();
     
-    var fullSummaryHtml = out.innerHTML; // Right box -> KeyHighlights_HTML
+    var fullSummaryHtml = unpackSermonIndex(out.innerHTML).html; // Right box -> KeyHighlights_HTML
     
     // Left box -> StudyNotes_HTML (includes text + attached snips embedded as <img> tags)
     var rawTranscriptHtml = page.value.trim().replace(/\n/g, '<br>');
@@ -4615,25 +4716,27 @@ function htmlToPlainText(html) {
       // CASE 1: CREATE NEW TOPIC RECORD
       if (!existingTopicId) {
         logSync('Creating NEW Topic record in Theme "' + themeName + '" (POST)...');
+        var prepared = prepareSermonReferenceSave(fullSummaryHtml, scriptures);
         var newPayload = {
           fields: {
             Title: titleVal,
             Theme_Name: themeName,
             Study_Date: new Date().toISOString(),
             StudyNotes_HTML: rawTranscriptHtml,     // Left box transcript + snips
-            KeyHighlights_HTML: fullSummaryHtml,    // 100% full right box summary
-            Scripture_Reference: scriptures,
+            KeyHighlights_HTML: prepared.html,
+            Scripture_Reference: prepared.metadata,
             OrganizerEmail: ($('userAccountName').textContent || '')
           }
         };
 
+        logSermonPayload(newPayload.fields);
         var postRes = await fetch('https://graph.microsoft.com/v1.0/sites/' + siteId + '/lists/' + topicsListId + '/items', {
           method: 'POST',
           headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify(newPayload)
         });
         var postData = await postRes.json();
-        if (!postRes.ok) throw new Error(postData.error && postData.error.message || ('Topic creation failed: ' + postRes.status));
+        if (!postRes.ok) throw sermonGraphError(postRes, postData, 'Topic creation failed');
 
         $('sermonTopicId').value = postData.id;
         logSync('🎉 SUCCESS! Created Topic #' + postData.id + '. ID saved on screen for future appends.');
@@ -4666,25 +4769,22 @@ function htmlToPlainText(html) {
         finalTranscriptHtml = oldTranscript ? (oldTranscript + appendDivider + rawTranscriptHtml) : rawTranscriptHtml;
         finalSummaryHtml = oldSummary ? (oldSummary + appendDivider + fullSummaryHtml) : fullSummaryHtml;
         
-        if (oldRefs && scriptures) {
-          var set = new Set(oldRefs.split(/,\s*/).concat(scriptures.split(/,\s*/)));
-          finalScriptures = Array.from(set).filter(Boolean).join(', ');
-        } else {
-          finalScriptures = oldRefs || scriptures;
-        }
+        finalScriptures = mergeSermonRefs(oldRefs, unpackSermonIndex(oldSummary).refs, scriptures);
       }
 
       logSync('Patching Topic #' + existingTopicId + ' (Title synced to: "' + titleVal + '")...');
 
+      var prepared = prepareSermonReferenceSave(finalSummaryHtml, finalScriptures);
       var patchPayload = {
         Title: titleVal,
         Theme_Name: themeName,
         Study_Date: new Date().toISOString(),
         StudyNotes_HTML: finalTranscriptHtml,
-        KeyHighlights_HTML: finalSummaryHtml,
-        Scripture_Reference: finalScriptures
+        KeyHighlights_HTML: prepared.html,
+        Scripture_Reference: prepared.metadata
       };
 
+      logSermonPayload(patchPayload);
       var patchRes = await fetch('https://graph.microsoft.com/v1.0/sites/' + siteId + '/lists/' + topicsListId + '/items/' + existingTopicId + '/fields', {
         method: 'PATCH',
         headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
@@ -4692,7 +4792,7 @@ function htmlToPlainText(html) {
       });
 
       var patchData = await patchRes.json();
-      if (!patchRes.ok) throw new Error(patchData.error && patchData.error.message || ('Topic update failed: ' + patchRes.status));
+      if (!patchRes.ok) throw sermonGraphError(patchRes, patchData, 'Topic update failed');
 
       logSync('🎉 SUCCESS! Topic #' + existingTopicId + ' updated (' + saveMode + ' mode).');
       toast('Topic #' + existingTopicId + ' updated successfully!');
@@ -5045,31 +5145,23 @@ if (pipelineErrors.length) {
         var fields = getData.fields || {};
         var oldSummary = fields.KeyHighlights_HTML || '';
         var oldRefs = fields.Scripture_Reference || '';
-        var newRefs = findRefs(page.value).join(', ');
-
-        var finalSummary = oldSummary ? (oldSummary + divider + summaryHtml) : summaryHtml;
-
-        var finalScriptures = oldRefs;
-        if (oldRefs && newRefs) {
-          var set = new Set(oldRefs.split(/,\s*/).concat(newRefs.split(/,\s*/)));
-          finalScriptures = Array.from(set).filter(Boolean).join(', ');
-        } else {
-          finalScriptures = oldRefs || newRefs;
-        }
+        var newRefs = selectedSermonRefs();
+        var cleanSummary = unpackSermonIndex(summaryHtml).html;
+        var finalSummary = oldSummary ? (oldSummary + divider + cleanSummary) : cleanSummary;
+        var prepared = prepareSermonReferenceSave(finalSummary, mergeSermonRefs(oldRefs, unpackSermonIndex(oldSummary).refs, newRefs));
+        var summaryPayload = {KeyHighlights_HTML: prepared.html, Scripture_Reference: prepared.metadata};
+        logSermonPayload(summaryPayload);
 
         logSync('Patching KeyHighlights_HTML on Topic #' + topicId + ' (StudyNotes_HTML left untouched)...');
 
         var patchRes = await fetch('https://graph.microsoft.com/v1.0/sites/' + siteId + '/lists/' + topicsListId + '/items/' + topicId + '/fields', {
           method: 'PATCH',
           headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            KeyHighlights_HTML: finalSummary,
-            Scripture_Reference: finalScriptures
-          })
+          body: JSON.stringify(summaryPayload)
         });
 
         var patchData = await patchRes.json();
-        if (!patchRes.ok) throw new Error(patchData.error && patchData.error.message || ('Patch failed: ' + patchRes.status));
+        if (!patchRes.ok) throw sermonGraphError(patchRes, patchData, 'Summary append failed');
 
         logSync('✓ SUCCESS: Appended [' + styleName + '] summary to Topic #' + topicId + ' (Transcript untouched).');
         toast('Appended ' + styleName + ' to Topic #' + topicId + '!');
@@ -5147,7 +5239,7 @@ if (pipelineErrors.length) {
   function snapshot(){
     var notesHtml = out.querySelector('.loading') ? '' : out.innerHTML.trim();
     return {
-      text: page.value, notes: notesHtml,
+      text: page.value, notes: notesHtml, excludedSermonRefs: Array.from(excludedSermonRefs),
       title: $('title').value, mode: mode,
       themeSelect: $('themeSelect').value, customTheme: $('customThemeInput').value,
       sermonTopicId: $('sermonTopicId').value, sermonSaveMode: $('sermonSaveMode').value,
@@ -5186,6 +5278,7 @@ if (pipelineErrors.length) {
   window.addEventListener('pagehide',saveNow);
 
   function applySession(s){
+    excludedSermonRefs = new Set(Array.isArray(s.excludedSermonRefs) ? s.excludedSermonRefs : []);
     page.value=s.text||'';
     out.innerHTML=s.notes||'';
     if(s.title)$('title').value=s.title;
