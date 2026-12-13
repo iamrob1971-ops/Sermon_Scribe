@@ -1442,7 +1442,9 @@ var SITE_PATH = "/sites/Bible_App";
     else if(!bookOverviewContext) $('targetResourceId').value=qParams.get('itemId');
   }
   var autoRunRequested = qParams.get('autoRun') === '1' && mode === 'devotional';
-  if (bookOverviewContext) {
+  if (qParams.get('targetList') === 'Resources' && qParams.get('studyScope') === 'chapter' && qParams.get('mode') === 'devotional') {
+    launchChapterStudy();
+  } else if (bookOverviewContext) {
     $('bookOverviewRowId').value = bookOverviewItemId;
     $('bookOverviewBookName').textContent = bookOverviewName;
     $('mSermon').disabled = true;
@@ -6628,6 +6630,130 @@ if (pipelineErrors.length) {
         e.message + '\nBookTheme was not replaced unless Graph reported a successful PATCH.', true,
         function(){runAutoBibleBookOverview(itemId);}, true);
     } finally { autoRunActive = false; }
+  }
+
+
+  /* Isolated chapter study route: never enter ordinary devotional save pipeline. */
+  async function launchChapterStudy() {
+    const book=Number(qParams.get('bookNum')), chapter=Number(qParams.get('chapter'));
+    const name=String(qParams.get('bookName')||'Bible').trim(), ref=name+' '+chapter;
+    const instructionId=qParams.get('presetId')||'bible-chapter-deep-dive';
+    const dialog=document.createElement('dialog');
+    dialog.style.cssText='width:min(960px,94vw);max-height:92vh;padding:22px;overflow:auto;border:1px solid #64748b;border-radius:12px;background:#fff;color:#172033';
+    dialog.innerHTML='<h2 id="csTitle"></h2><p>ChapterSummary · Resources · Devotional mode</p><p id="csStatus" role="status">Connect to SharePoint to load the chapter.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Chapter study record"></select><button id="csGenerate">Generate all three</button><button id="csSave">Save all three</button></div><p id="csInstruction"></p><div id="csTabs" style="display:flex;gap:8px;margin:12px 0"></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (optional, does not save)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button id="csAsk">Ask about this chapter</button><pre id="csAnswer" style="white-space:pre-wrap"></pre><p><button id="csExit">Exit chapter study</button></p>';
+    document.body.appendChild(dialog);
+    dialog.addEventListener('cancel',e=>e.preventDefault());
+    dialog.showModal();
+    const el=id=>dialog.querySelector('#'+id), status=t=>el('csStatus').textContent=t;
+    el('csTitle').textContent=ref+' — Chapter Study';
+    const keys=['Body','AdditionalCommentary','Related_Prayer'], labels=['Exposition','Additional Commentary','Prayer'];
+    const editors={}; let active=0;
+    keys.forEach((k,i)=>{
+      const b=document.createElement('button'); b.textContent=labels[i]; b.type='button'; b.onclick=()=>switchTab(i); el('csTabs').appendChild(b);
+      const area=document.createElement('textarea'); area.rows=19; area.style.cssText='width:100%;font:inherit;line-height:1.5'; area.setAttribute('aria-label',labels[i]); editors[k]=area; el('csEditors').appendChild(area);
+    });
+    function switchTab(i){active=i; keys.forEach((k,j)=>{editors[k].hidden=j!==i; el('csTabs').children[j].setAttribute('aria-pressed',String(j===i));});}
+    switchTab(0);
+    let loaded=false,busy=false,resourceBase='',records=[],original={},scripture='',instruction='',resourceCols={},target=null;
+    const blank=x=>x===undefined||x===null||x==='';
+    const fallback='Produce a deep, historically orthodox Reformed exposition of the selected chapter. Body: historical and literary context, outline, detailed passage-by-passage exposition, doctrines, Christ and gospel connections, application. AdditionalCommentary: relevant biblical cross references, historical theologians (distinguish paraphrase from quotation), confessional connections, careful original language observations where warranted. Related_Prayer: Scripture-grounded confession, thanksgiving, petitions and application. Avoid invented citations and quotations. Use the supplied WEBU text.';
+    function buttons(){el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded;el('csSave').disabled=busy||!loaded;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;keys.forEach(k=>editors[k].disabled=busy||!loaded);}
+    buttons();
+    async function graph(url,method,body,etag) {
+      if(!url.startsWith('https://graph.microsoft.com/v1.0/'))throw Error('Invalid Graph URL');
+      const token=await getMsalToken(),headers={Authorization:'Bearer '+token,Prefer:'HonorNonIndexedQueriesWarningMayFailRandomly'};
+      if(body){headers['Content-Type']='application/json';}
+      if(etag)headers['If-Match']=etag;
+      const res=await fetch(url,{method:method||'GET',headers,body:body?JSON.stringify(body):undefined});
+      if(!res.ok)throw Error('Graph '+(method||'GET')+' HTTP '+res.status+': '+(await res.text()).slice(0,400));
+      return res.status===204?{}:await res.json();
+    }
+    async function pages(url){const rows=[];while(url){const d=await graph(url);rows.push(...(d.value||[]));url=d['@odata.nextLink'];}return rows;}
+    const norm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+    async function columns(base,names){const cols=await pages(base+'/columns?$top=200');const map={};for(const n of names){const c=cols.find(c=>norm(c.name)===norm(n))||cols.find(c=>norm(c.displayName)===norm(n));if(!c)throw Error('Missing SharePoint column: '+n);map[n]=c.name;}return map;}
+    function val(row,k){return (row.fields||{})[resourceCols[k]];}
+    function matches(row){return Number(val(row,'BookNum'))===book&&Number(val(row,'Chapter'))===chapter&&String(val(row,'ResourceType'))==='ChapterSummary'&&blank(val(row,'StartKey'))&&blank(val(row,'EndKey'));}
+    function dirty(){return keys.some(k=>editors[k].value!==String(original[k+'Text']||''));}
+    function choose(id){target=records.find(r=>String(r.id)===String(id))||null;original={};keys.forEach(k=>{original[k]=target?String(val(target,k)||''):'';original[k+'Text']=htmlToPlainText(original[k]);editors[k].value=original[k+'Text'];});el('csTarget').value=target?String(target.id):'';status(target?'Loaded Resources #'+target.id+'. Saving replaces only edited study fields.':'New chapter record — created only on Save.');}
+    el('csTarget').onchange=()=>{if(dirty()&&!confirm('Discard unsaved chapter edits?')){el('csTarget').value=target?String(target.id):'';return;}choose(el('csTarget').value);};
+    async function loadChapter(){
+      loaded=false;buttons();
+      if(!Number.isInteger(book)||book<1||book>66||!Number.isInteger(chapter)||chapter<1||chapter>150)throw Error('Invalid book or chapter.');
+      const token=await getMsalToken(),site=await resolveSiteId(token);
+      const base='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/';
+      resourceBase=base+await getListId(token,site,'Resources');
+      const vb=base+await getListId(token,site,'Bible_VerseText_Wide');
+      resourceCols=await columns(resourceBase,['Title','BookNum','Chapter','ResourceType','StartKey','EndKey','ScriptureRef','ResourceID','PublishDate',...keys]);
+      const vc=await columns(vb,['BookNum','Chapter','Verse','WEBU']);
+      function query(b,c,fields){return b+'/items?$expand=fields($select='+fields.join(',')+')&$filter='+encodeURIComponent('fields/'+c+' eq '+book)+'&$top=500';}
+      const verseRows=await pages(query(vb,vc.BookNum,Object.values(vc)));
+      const verses=verseRows.map(r=>r.fields||{}).filter(f=>Number(f[vc.BookNum])===book&&Number(f[vc.Chapter])===chapter).sort((a,b)=>Number(a[vc.Verse])-Number(b[vc.Verse]));
+      if(!verses.length||verses.some(v=>!String(v[vc.WEBU]||'').trim()))throw Error('No complete WEBU chapter text retrieved; no generation or save.');
+      scripture=verses.map(v=>v[vc.Verse]+' '+htmlToPlainText(String(v[vc.WEBU]))).join('\n');
+      records=(await pages(query(resourceBase,resourceCols.BookNum,Object.values(resourceCols)))).filter(matches);
+      await ensureSharePointInstructions(true);
+      const selected=getAllPresets()[instructionId];
+      if(instructionId!=='bible-chapter-deep-dive'&&(!selected||!selected.text))throw Error('Requested instruction unavailable: '+instructionId);
+      instruction=selected&&selected.text||fallback;
+      el('csInstruction').textContent='Instruction: '+(selected?selected.label:'Bible Chapter — Expository & Reformed Deep Dive (built-in)')+' · '+verses.length+' WEBU verses loaded';
+      el('csTarget').replaceChildren(new Option('Create new ChapterSummary',''));
+      records.forEach(r=>el('csTarget').add(new Option('#'+r.id+' — '+String(val(r,'Title')||ref),String(r.id))));
+      choose(records.length===1?records[0].id:'');loaded=true;buttons();
+      if(records.length>1)status('Multiple chapter summaries exist. Select the intended record or explicitly create a new one.');
+    }
+    async function gemini(prompt,json){
+      const tier=getActiveTier(),key=tier==='paid'?getPaidKey():getFreeKey();
+      const model=tier==='paid'?($('paidModel').value.trim()||'gemini-3.8-flash'):($('freePrimaryModel').value.trim()||'gemini-3.5-flash');
+      if(!key)throw Error('Gemini API key missing in existing AI Settings. Open the regular Scribe app to configure it.');
+      const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{temperature:0.25,maxOutputTokens:16384,...(json?{responseMimeType:'application/json'}:{})}})});
+      const d=await res.json();if(!res.ok)throw Error(d.error?.message||'Gemini HTTP '+res.status);
+      const c=d.candidates?.[0];if(!c||c.finishReason!=='STOP')throw Error('Gemini did not finish successfully: '+(c?.finishReason||'no answer'));
+      const result=(c.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');if(!result.trim())throw Error('Empty AI response');return result;
+    }
+    function context(){return 'Selected chapter: '+ref+'\nWEBU Scripture:\n'+scripture+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
+    async function generate(){
+      status('Generating three separate study sections…');
+      const raw=await gemini(instruction+'\n\n'+context()+'\nReturn ONLY one JSON object with exactly three string keys Body, AdditionalCommentary, Related_Prayer. Each value is substantial Markdown, not HTML. Focus exclusively on the selected chapter.',true);
+      const result=JSON.parse(raw);
+      if(!result||keys.some(k=>typeof result[k]!=='string'||!result[k].trim()))throw Error('Incomplete structured AI response. Existing study was not changed.');
+      keys.forEach(k=>editors[k].value=result[k]);status('Generated all three sections. Review tabs and Save.');
+    }
+    async function save(automatic){
+      if(!loaded||keys.some(k=>!editors[k].value.trim()))throw Error('All three sections must contain text.');
+      const fields={};keys.forEach(k=>fields[resourceCols[k]]=editors[k].value===original[k+'Text']?original[k]:mdToHtml(editors[k].value));
+      if(target){
+        const current=await graph(resourceBase+'/items/'+target.id+'?$expand=fields');
+        if(!matches(current))throw Error('Record no longer matches the selected chapter.');
+        if(keys.some(k=>String(val(current,k)||'')!==original[k]))throw Error('SharePoint study changed since loading. Reload before saving.');
+        if(!automatic&&!confirm('Save changes to Resources #'+target.id+' for '+ref+'?'))return false;
+        await graph(resourceBase+'/items/'+target.id+'/fields','PATCH',fields,current.eTag||current['@odata.etag']);
+      }else{
+        const latest=(await pages(resourceBase+'/items?$expand=fields($select='+Object.values(resourceCols).join(',')+')&$filter='+encodeURIComponent('fields/'+resourceCols.BookNum+' eq '+book)+'&$top=500')).filter(matches);
+        if(latest.length&&(automatic||!confirm('A ChapterSummary already exists. Create an additional record?')))throw Error('Existing ChapterSummary found. Reload and select it before saving.');
+        Object.assign(fields,{[resourceCols.Title]:ref+' — Chapter Study',[resourceCols.BookNum]:book,[resourceCols.Chapter]:chapter,[resourceCols.ResourceType]:'ChapterSummary',[resourceCols.ScriptureRef]:ref,[resourceCols.ResourceID]:'AI-CH-'+book+'-'+chapter+'-'+Date.now(),[resourceCols.PublishDate]:new Date().toISOString()});
+        const created=await graph(resourceBase+'/items','POST',{fields});target={id:created.id}; 
+      }
+      const savedId=target.id;await loadChapter();choose(savedId);status('Saved all three fields to Resources #'+savedId+'. Refresh Power Apps to view.');
+      return true;
+    }
+    async function act(fn){if(busy)return;busy=true;buttons();try{await fn();}catch(e){status('Error: '+e.message);}finally{busy=false;buttons();}}
+    el('csLoad').onclick=()=>act(async()=>{if(dirty()&&!confirm('Discard unsaved edits and reload?'))return;await loadChapter();});
+    el('csGenerate').onclick=()=>act(async()=>{if(dirty()&&!confirm('Replace unsaved edits with generated study?'))return;await generate();});
+    el('csSave').onclick=()=>act(()=>save(false));
+    el('csAsk').onclick=()=>act(async()=>{const q=el('csQuestion').value.trim();if(!q)throw Error('Enter a research question.');status('Researching chapter…');el('csAnswer').textContent=await gemini(context()+'\nResearch question: '+q+'\nAnswer accurately, distinguish interpretation from textual evidence.',false);status('Research answer ready. No SharePoint write made.');});
+    el('csExit').onclick=()=>{if(dirty()&&!confirm('Discard unsaved changes?'))return;window.location.href=window.location.pathname;};
+    el('csQuestion').value=qParams.get('chatQ')||'';
+    await act(async()=>{
+      await loadChapter();
+      if(qParams.get('autoRun')==='1'){
+        if(records.length>1)throw Error('Multiple chapter studies found. Select one and generate manually.');
+        if(target&&!confirm('Auto-run will replace all three study fields in Resources #'+target.id+' for '+ref+'. Continue?'))return;
+        await generate();if(await save(true)&&qParams.get('autoClose')==='1')window.close();
+      }else if(qParams.get('openChat')==='1'&&el('csQuestion').value.trim()){
+        el('csAnswer').textContent=await gemini(context()+'\nResearch question: '+el('csQuestion').value.trim(),false);
+        status('Research answer ready. No SharePoint write made.');
+      }
+    });
   }
 
   /* URL-based orchestration controller. Intentionally waits for initialization. */
