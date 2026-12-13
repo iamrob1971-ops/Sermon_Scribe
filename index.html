@@ -6679,6 +6679,7 @@ if (pipelineErrors.length) {
     async function loadChapter(){
       loaded=false;buttons();
       if(!Number.isInteger(book)||book<1||book>66||!Number.isInteger(chapter)||chapter<1||chapter>150)throw Error('Invalid book or chapter.');
+      if(typeof msalApp.initialize==='function')await msalApp.initialize();
       const token=await getMsalToken(),site=await resolveSiteId(token);
       const base='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/';
       resourceBase=base+await getListId(token,site,'Resources');
@@ -6688,7 +6689,7 @@ if (pipelineErrors.length) {
       function query(b,c,fields){return b+'/items?$expand=fields($select='+fields.join(',')+')&$filter='+encodeURIComponent('fields/'+c+' eq '+book)+'&$top=500';}
       const verseRows=await pages(query(vb,vc.BookNum,Object.values(vc)));
       const verses=verseRows.map(r=>r.fields||{}).filter(f=>Number(f[vc.BookNum])===book&&Number(f[vc.Chapter])===chapter).sort((a,b)=>Number(a[vc.Verse])-Number(b[vc.Verse]));
-      if(!verses.length||verses.some(v=>!String(v[vc.WEBU]||'').trim()))throw Error('No complete WEBU chapter text retrieved; no generation or save.');
+      if(!verses.length||verses.some((v,i)=>Number(v[vc.Verse])!==i+1||!String(v[vc.WEBU]||'').trim()))throw Error('No complete WEBU chapter text retrieved; no generation or save.');
       scripture=verses.map(v=>v[vc.Verse]+' '+htmlToPlainText(String(v[vc.WEBU]))).join('\n');
       records=(await pages(query(resourceBase,resourceCols.BookNum,Object.values(resourceCols)))).filter(matches);
       await ensureSharePointInstructions(true);
@@ -6733,7 +6734,9 @@ if (pipelineErrors.length) {
         Object.assign(fields,{[resourceCols.Title]:ref+' — Chapter Study',[resourceCols.BookNum]:book,[resourceCols.Chapter]:chapter,[resourceCols.ResourceType]:'ChapterSummary',[resourceCols.ScriptureRef]:ref,[resourceCols.ResourceID]:'AI-CH-'+book+'-'+chapter+'-'+Date.now(),[resourceCols.PublishDate]:new Date().toISOString()});
         const created=await graph(resourceBase+'/items','POST',{fields});target={id:created.id}; 
       }
-      const savedId=target.id;await loadChapter();choose(savedId);status('Saved all three fields to Resources #'+savedId+'. Refresh Power Apps to view.');
+      const savedId=target.id;
+      try {await loadChapter();choose(savedId);status('Saved all three fields to Resources #'+savedId+'. Refresh Power Apps to view.');}
+      catch(e){loaded=false;status('Graph confirmed save to Resources #'+savedId+'. Reload failed: '+e.message+'. Do not create another record; use Connect / Reload.');}
       return true;
     }
     async function act(fn){if(busy)return;busy=true;buttons();try{await fn();}catch(e){status('Error: '+e.message);}finally{busy=false;buttons();}}
@@ -6748,7 +6751,7 @@ if (pipelineErrors.length) {
       if(qParams.get('autoRun')==='1'){
         if(records.length>1)throw Error('Multiple chapter studies found. Select one and generate manually.');
         if(target&&!confirm('Auto-run will replace all three study fields in Resources #'+target.id+' for '+ref+'. Continue?'))return;
-        await generate();if(await save(true)&&qParams.get('autoClose')==='1')window.close();
+        await generate();if(await save(true)&&qParams.get('autoClose')==='1'){setTimeout(()=>window.close(),2200);}
       }else if(qParams.get('openChat')==='1'&&el('csQuestion').value.trim()){
         el('csAnswer').textContent=await gemini(context()+'\nResearch question: '+el('csQuestion').value.trim(),false);
         status('Research answer ready. No SharePoint write made.');
