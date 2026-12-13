@@ -83,6 +83,8 @@ a.chip:hover{border-color:var(--gold)}
 .scripture-mention:hover,.scripture-mention:focus-visible{background:var(--gold-t);outline-offset:2px}
 #verseHoverCard{position:fixed;z-index:100000;display:none;pointer-events:auto;width:min(490px,calc(100vw - 24px));max-height:min(66vh,520px);overflow:hidden;border-radius:10px;border:1px solid #CBD5E1;background:#fff;color:#1D1930;box-shadow:0 12px 36px #0003;font-size:14px;line-height:1.6}
 #verseHoverCard .verse-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 12px 6px}
+#verseHoverCard.verse-floating .verse-head{cursor:move;touch-action:none;user-select:none}
+#verseHoverCard.verse-floating .verse-head button{cursor:pointer}
 #verseHoverCard .verse-head strong{font-size:14px;color:#1E40AF;flex:1;min-width:90px}
 #verseHoverCard .verse-actions{display:flex;align-items:center;gap:4px}
 #verseHoverCard .verse-translations{display:flex;gap:4px;flex-wrap:wrap;padding:0 12px 9px;border-bottom:1px solid #E2E8F0}
@@ -1577,6 +1579,8 @@ var SITE_PATH = "/sites/Bible_App";
   var verseHoverVersion = verseDefaultVersion;
   var verseHoverAnchor = null;
   var verseHoverPinned = false;
+  var verseFloatingPosition = null;
+  var verseDrag = null;
   var verseHoverCard = document.createElement('div');
   verseHoverCard.id = 'verseHoverCard';
   verseHoverCard.setAttribute('role', 'dialog');
@@ -1747,6 +1751,7 @@ var SITE_PATH = "/sites/Bible_App";
   }
 
   function positionVerseHover(target) {
+    if (verseHoverPinned && verseFloatingPosition) { clampFloatingVerse(); return; }
     if (!target || !target.isConnected || verseHoverCard.style.display === 'none') return;
     var rect = target.getBoundingClientRect();
     var width = verseHoverCard.offsetWidth || Math.min(490, window.innerWidth - 24);
@@ -1769,6 +1774,9 @@ var SITE_PATH = "/sites/Bible_App";
     verseHoverReference = '';
     verseHoverAnchor = null;
     verseHoverPinned = false;
+    verseFloatingPosition = null;
+    verseDrag = null;
+    verseHoverCard.classList.remove('verse-floating');
     verseHoverCard.style.display = 'none';
     verseHoverCard.querySelector('.verse-pin').setAttribute('aria-pressed','false');
     verseHoverCard.querySelector('.verse-pin').textContent = '📌 Hold';
@@ -1841,9 +1849,45 @@ var SITE_PATH = "/sites/Bible_App";
     verseHoverPinned = !verseHoverPinned;
     this.setAttribute('aria-pressed', String(verseHoverPinned));
     this.textContent = verseHoverPinned ? '📌 Pinned' : '📌 Hold';
-    if (verseHoverPinned) clearVerseHoverHideTimer();
-    else scheduleVerseHoverHide();
+    if (verseHoverPinned) {
+      clearVerseHoverHideTimer();
+      var rect = verseHoverCard.getBoundingClientRect();
+      verseFloatingPosition = {left:rect.left,top:rect.top};
+      verseHoverCard.classList.add('verse-floating');
+      clampFloatingVerse();
+    } else {
+      verseFloatingPosition = null;
+      verseDrag = null;
+      verseHoverCard.classList.remove('verse-floating');
+      positionVerseHover(verseHoverAnchor);
+      scheduleVerseHoverHide();
+    }
   });
+  function clampFloatingVerse(){
+    if(!verseFloatingPosition)return;
+    var maxX=Math.max(0,window.innerWidth-verseHoverCard.offsetWidth-8);
+    var maxY=Math.max(0,window.innerHeight-verseHoverCard.offsetHeight-8);
+    verseFloatingPosition.left=Math.min(maxX,Math.max(0,verseFloatingPosition.left));
+    verseFloatingPosition.top=Math.min(maxY,Math.max(0,verseFloatingPosition.top));
+    verseHoverCard.style.left=verseFloatingPosition.left+'px';
+    verseHoverCard.style.top=verseFloatingPosition.top+'px';
+  }
+  var verseDragHandle=verseHoverCard.querySelector('.verse-head');
+  verseDragHandle.title='Pin this card, then drag its header to move it';
+  verseDragHandle.addEventListener('pointerdown',function(e){
+    if(!verseHoverPinned||!verseFloatingPosition||e.button!==0||e.target.closest('button'))return;
+    verseDrag={id:e.pointerId,x:e.clientX,y:e.clientY,left:verseFloatingPosition.left,top:verseFloatingPosition.top};
+    verseDragHandle.setPointerCapture(e.pointerId);e.preventDefault();
+  });
+  verseDragHandle.addEventListener('pointermove',function(e){
+    if(!verseDrag||verseDrag.id!==e.pointerId)return;
+    verseFloatingPosition={left:verseDrag.left+e.clientX-verseDrag.x,top:verseDrag.top+e.clientY-verseDrag.y};
+    clampFloatingVerse();
+  });
+  ['pointerup','pointercancel','lostpointercapture'].forEach(function(type){
+    verseDragHandle.addEventListener(type,function(e){if(verseDrag&&verseDrag.id===e.pointerId)verseDrag=null;});
+  });
+  window.addEventListener('resize',function(){if(verseHoverPinned)positionVerseHover(verseHoverAnchor);});
   verseHoverCard.addEventListener('pointerenter', clearVerseHoverHideTimer);
   verseHoverCard.addEventListener('pointerleave', scheduleVerseHoverHide);
   verseHoverCard.addEventListener('focusin', clearVerseHoverHideTimer);
@@ -3788,6 +3832,7 @@ var SITE_PATH = "/sites/Bible_App";
       $('capRememberSession').checked = false;
 
       function closeWith(action) {
+        capDlg.oncancel = null;
         capDlg.close();
         $('capUseFallbackBtn').onclick = null;
         $('capUsePaidBtn').onclick = null;
@@ -3803,6 +3848,7 @@ var SITE_PATH = "/sites/Bible_App";
       $('capRetryBtn').onclick = function(){ closeWith('retry'); };
       $('capCancelBtn').onclick = function(){ closeWith('cancel'); };
       $('capCloseX').onclick = function(){ closeWith('cancel'); };
+      capDlg.oncancel = function(e){ e.preventDefault(); closeWith('cancel'); };
 
       if(capDlg.showModal) capDlg.showModal(); else capDlg.setAttribute('open','');
     });
@@ -6640,7 +6686,7 @@ if (pipelineErrors.length) {
     const instructionId=qParams.get('presetId')||'bible-chapter-deep-dive';
     const dialog=document.createElement('dialog');
     dialog.style.cssText='width:min(960px,94vw);max-height:92vh;padding:22px;overflow:auto;border:1px solid #64748b;border-radius:12px;background:#fff;color:#172033';
-    dialog.innerHTML='<h2 id="csTitle"></h2><p>ChapterSummary · Resources · Devotional mode</p><p id="csStatus" role="status">Connect to SharePoint to load the chapter.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Chapter study record"></select><button id="csGenerate">Generate all three</button><button id="csSave">Save all three</button></div><p id="csInstruction"></p><div id="csTabs" style="display:flex;gap:8px;margin:12px 0"></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (optional, does not save)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button id="csAsk">Ask about this chapter</button><pre id="csAnswer" style="white-space:pre-wrap"></pre><p><button id="csExit">Exit chapter study</button></p>';
+    dialog.innerHTML='<h2 id="csTitle"></h2><p>ChapterSummary · Resources · Devotional mode</p><p id="csStatus" role="status">Connect to SharePoint to load the chapter.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Chapter study record"></select><button id="csGenerate">Generate all three</button><button id="csSave">Save all three</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;gap:8px;margin:12px 0"></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (optional, does not save)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button id="csAsk">Ask about this chapter</button><pre id="csAnswer" style="white-space:pre-wrap"></pre><p><button id="csExit">Exit chapter study</button></p>';
     document.body.appendChild(dialog);
     dialog.addEventListener('cancel',e=>e.preventDefault());
     dialog.showModal();
@@ -6657,7 +6703,17 @@ if (pipelineErrors.length) {
     let loaded=false,busy=false,resourceBase='',records=[],original={},scripture='',instruction='',resourceCols={},target=null;
     const blank=x=>x===undefined||x===null||x==='';
     const fallback='Produce a deep, historically orthodox Reformed exposition of the selected chapter. Body: historical and literary context, outline, detailed passage-by-passage exposition, doctrines, Christ and gospel connections, application. AdditionalCommentary: relevant biblical cross references, historical theologians (distinguish paraphrase from quotation), confessional connections, careful original language observations where warranted. Related_Prayer: Scripture-grounded confession, thanksgiving, petitions and application. Avoid invented citations and quotations. Use the supplied WEBU text.';
-    function buttons(){el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded;el('csSave').disabled=busy||!loaded;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;keys.forEach(k=>editors[k].disabled=busy||!loaded);}
+    function buttons(){el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded;el('csSave').disabled=busy||!loaded;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;el('csModel').disabled=busy;keys.forEach(k=>editors[k].disabled=busy||!loaded);}
+    const primary=()=> $('freePrimaryModel').value.trim()||'gemini-3.5-flash';
+    const fallbackModel=()=> $('freeFallbackModel').value.trim()||'gemini-3.5-flash-lite';
+    const paidModel=()=> $('paidModel').value.trim()||'gemini-3.8-flash';
+    const modelSelect=el('csModel');
+    modelSelect.add(new Option('Use existing AI settings / session choice','session'));
+    modelSelect.add(new Option('Free — '+primary(),'primary'));
+    modelSelect.add(new Option('Free fallback — '+fallbackModel(),'fallback'));
+    modelSelect.add(new Option('Paid — '+paidModel()+(getPaidKey()?'':' (key not configured)'),'paid'));
+    function modelNote(){el('csModelNote').textContent=modelSelect.value==='paid'?'Uses your paid API key; charges may apply.':'Capacity handling follows your existing AI settings.';}
+    modelSelect.onchange=modelNote;modelNote();
     buttons();
     async function graph(url,method,body,etag) {
       if(!url.startsWith('https://graph.microsoft.com/v1.0/'))throw Error('Invalid Graph URL');
@@ -6703,13 +6759,52 @@ if (pipelineErrors.length) {
       if(records.length>1)status('Multiple chapter summaries exist. Select the intended record or explicitly create a new one.');
     }
     async function gemini(prompt,json){
-      const tier=getActiveTier(),key=tier==='paid'?getPaidKey():getFreeKey();
-      const model=tier==='paid'?($('paidModel').value.trim()||'gemini-3.8-flash'):($('freePrimaryModel').value.trim()||'gemini-3.5-flash');
-      if(!key)throw Error('Gemini API key missing in existing AI Settings. Open the regular Scribe app to configure it.');
-      const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{temperature:0.25,maxOutputTokens:16384,...(json?{responseMimeType:'application/json'}:{})}})});
-      const d=await res.json();if(!res.ok)throw Error(d.error?.message||'Gemini HTTP '+res.status);
-      const c=d.candidates?.[0];if(!c||c.finishReason!=='STOP')throw Error('Gemini did not finish successfully: '+(c?.finishReason||'no answer'));
-      const result=(c.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');if(!result.trim())throw Error('Empty AI response');return result;
+      const freeKey=getFreeKey(),paidKey=getPaidKey();
+      let choice=modelSelect.value;
+      if(choice==='session'){
+        choice=getActiveTier()==='paid'?'paid':(sessionCapacityAction==='paid'&&paidKey?'paid':sessionCapacityAction==='fallback'?'fallback':'primary');
+      }
+      function config(which){return which==='paid'?{model:paidModel(),key:paidKey,paid:true}: {model:which==='fallback'?fallbackModel():primary(),key:freeKey,paid:false};}
+      async function request(which){
+        const c=config(which);
+        if(!c.key)throw Error((c.paid?'Paid':'Free')+' Gemini API key missing; configure it in the regular AI Settings.');
+        status('Processing with '+c.model+(c.paid?' (paid)':' (free)')+'…');
+        const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':c.key},body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{temperature:0.25,maxOutputTokens:16384,...(json?{responseMimeType:'application/json'}:{})}})});
+        const d=await res.json();
+        if(!res.ok){const e=Error(d.error?.message||'Gemini HTTP '+res.status);e.isHighDemand=res.status===503||res.status===429||/demand|overload|exhaust|resource/i.test(e.message);throw e;}
+        const candidate=d.candidates?.[0];if(!candidate||candidate.finishReason!=='STOP')throw Error('Gemini did not finish successfully: '+(candidate?.finishReason||'no answer'));
+        const result=(candidate.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('');if(!result.trim())throw Error('Empty AI response');return result;
+      }
+      let attempts=0;
+      while(true){
+        try{return await request(choice);}
+        catch(e){
+          if(choice==='paid'||!e.isHighDemand||++attempts>4)throw e;
+          const alternate=choice==='fallback'?'primary':'fallback';
+          let decision={action:$('freeBusyPolicy').value,remember:false};
+          // A failed automatic free fallback must not loop or silently upgrade to paid.
+          if(attempts>1||config(alternate).model===config(choice).model)decision.action='ask';
+          if(decision.action==='ask'){
+            decision=await promptCapacityResolution(config(choice).model,config(alternate).model,paidModel(),!!paidKey);
+          }
+          if(decision.action==='cancel')throw Error('Chapter AI generation cancelled. No changes saved.');
+          if(decision.action==='retry'){
+            status('Retrying '+config(choice).model+' in 10 seconds…');
+            await new Promise(resolve=>setTimeout(resolve,10000));continue;
+          }
+          if(decision.action==='paid'||decision.action==='auto_paid'){
+            if(!paidKey)throw Error('Paid Gemini key not configured.');
+            if(decision.remember){sessionCapacityAction='paid';modelSelect.value='session';modelNote();}
+            choice='paid';continue;
+          }
+          if(decision.action==='fallback'||decision.action==='auto_free'){
+            if(config(alternate).model===config(choice).model)throw Error('Configured free models are identical. Choose paid or retry.');
+            if(decision.remember){sessionCapacityAction=alternate==='fallback'?'fallback':null;modelSelect.value='session';modelNote();}
+            choice=alternate;continue;
+          }
+          throw e;
+        }
+      }
     }
     function context(){return 'Selected chapter: '+ref+'\nWEBU Scripture:\n'+scripture+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
     async function generate(){
