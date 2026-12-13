@@ -1409,6 +1409,7 @@ var SITE_PATH = "/sites/Bible_App";
   var bookOverviewName = bookOverviewContext ? String(qParams.get('bookName') || '').trim() : '';
   var bookOverviewChapters = '';
   var bookOverviewExistingTheme = '';
+  var bookOverviewRecordLoaded = false;
   var requestedPresetId = String(qParams.get('presetId') || qParams.get('instruction') || (bookOverviewContext ? 'bible-book-overview' : '')).trim();
   var incomingYoutubeUrl = String(qParams.get('mediaUrl') || qParams.get('youtubeUrl') || qParams.get('yt') || '').trim();
   var powerAppsReturnUrl = String(qParams.get('appUrl') || qParams.get('returnUrl') || '').trim();
@@ -6470,12 +6471,14 @@ if (pipelineErrors.length) {
   }
 
   async function pullBibleBookData(rowId) {
+    bookOverviewRecordLoaded = false;
     var rec = await readBibleBookRecord(rowId);
     bookOverviewItemId = rec.id;
     var f = rec.fields;
     bookOverviewName = String(f.BookName || f.Title || bookOverviewName || 'Bible Book').trim();
     bookOverviewChapters = String(f.ChapterCount || '');
     bookOverviewExistingTheme = String(f.BookTheme || '');
+    bookOverviewRecordLoaded = true;
     $('bookOverviewRowId').value = rec.id;
     $('bookOverviewBookName').textContent = bookOverviewName + ' (' + (bookOverviewChapters || '?') + ' chapters)';
     $('title').value = bookOverviewName + ' — Book Overview';
@@ -6498,6 +6501,7 @@ if (pipelineErrors.length) {
   async function saveBibleBookTheme(html, opts) {
     opts = opts || {};
     var id = validatedBookOverviewId($('bookOverviewRowId').value);
+    if (!bookOverviewRecordLoaded) throw new Error('Pull and verify this Bible book before saving.');
     if (id !== bookOverviewItemId) throw new Error('Book ID changed since the Graph pull. Pull the book again before saving.');
     if (!html || !htmlToPlainText(html).trim() || out.querySelector('.loading, .err')) {
       throw new Error('A nonempty, successful book overview is required before saving.');
