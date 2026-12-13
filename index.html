@@ -394,6 +394,13 @@ dialog.help::backdrop{background:rgba(29,25,48,.48)}
         <span><b>Source:</b> <input type="text" id="devoSource" value="FCB" style="width:65px"></span>
         <span><b>Date:</b> <input type="date" id="devoDate"></span>
       </div>
+      <div id="bookOverviewCtx" style="display:none;gap:10px;align-items:center;flex-wrap:wrap">
+        <strong>📖 Bible Book Overview</strong>
+        <span><b>Bible_Books ID:</b> <input type="number" id="bookOverviewRowId" min="1" step="1" style="width:75px" title="SharePoint Bible_Books item ID, not BookNum"></span>
+        <button class="btn sm" type="button" id="pullBibleBookBtn" title="Load Bible_Books.BookTheme and book metadata via Graph">📥 Pull Book</button>
+        <span id="bookOverviewBookName" style="font-weight:600"></span>
+        <small>Save updates only <b>Bible_Books.BookTheme</b>; existing devotional and sermon records are untouched.</small>
+      </div>
     </div>
 
     <div class="record-settings" role="group" aria-label="Audio recording options">
@@ -931,10 +938,13 @@ PromiseNum{{TAB}}PromiseTitle{{TAB}}ScriptureWEBU{{TAB}}The Promise Itself{{TAB}
 [Data row with 27 fields separated by {{TAB}}, ending with {{TAB}}{{TAB}}FALSE{{TAB}}Pending]
 \`\`\``;
 
+var BIBLE_BOOK_OVERVIEW_INSTRUCTIONS = "You are preparing a Bible-book overview for a Christian Scripture reading application, using careful, historically orthodox, Reformed theological interpretation.\n\nProduce a study-ready BOOK overview rather than a sermon or an individual daily devotional. Use accurate Bible references. Explain author/traditional attribution where disputed, approximate historical setting with honest uncertainty, original audience, literary genre, structure, covenant/redemptive-historical setting, major themes, attributes of God, Christ-centered connections that respect the text, and practical application.\n\nInclude an ordered CHAPTER-BY-CHAPTER GUIDE: provide a short distinct description for each chapter (or clearly labeled ranges when the book is long), highlighting principal events, teachings, or movements. Do not invent exact verses, quotations, or historical citations. If only book metadata is provided, say the chapter outlines are a synthesis based on biblical knowledge rather than a verbatim supplied text.\n\nThen add key cross-references, connections to the gospel, 3-5 reflective questions, and a short closing prayer.\n\nUse clean headings and readable paragraphs / bullets suitable for saving as formatted HTML into Bible_Books.BookTheme. Avoid invented direct quotations from Spurgeon, Calvin, Matthew Henry, or other sources. Distinguish interpretive inference from biblical text.\n\nThe source may include an existing book overview to revise. Preserve helpful points but improve clarity; do not assert an unverified source quote.";
+
 var BUILTIN_PRESETS = {
   'sermon-std':    {mode:'sermon',     label:'Expository Sermon Notes',                text:SERMON_STANDARD},
   'sermon-full':   {mode:'sermon',     label:'Sermon: Full Reformed Analysis',         text:SERMON_FULL},
-  'devo-spurgeon': {mode:'devotional', label:"Spurgeon Faith's Checkbook Devotional",  text:DEVOTIONAL_SPURGEON}
+  'devo-spurgeon': {mode:'devotional', label:"Spurgeon Faith's Checkbook Devotional",  text:DEVOTIONAL_SPURGEON},
+  'bible-book-overview': {mode:'devotional', label:'Bible Book Overview + Chapter Guide', text:BIBLE_BOOK_OVERVIEW_INSTRUCTIONS}
 };
 
 /* BAKE_PRESETS_START */
@@ -1072,7 +1082,16 @@ var SITE_PATH = "/sites/Bible_App";
     $('mSermon').setAttribute('aria-pressed',m==='sermon');
     $('mDevotional').setAttribute('aria-pressed',m==='devotional');
     $('sermonCtx').style.display=(m==='sermon'?'flex':'none');
-    $('devotionalCtx').style.display=(m==='devotional'?'flex':'none');
+    $('devotionalCtx').style.display=(m==='devotional' && !bookOverviewContext?'flex':'none');
+    $('bookOverviewCtx').style.display=(m==='devotional' && bookOverviewContext?'flex':'none');
+    if (m==='devotional' && bookOverviewContext) {
+      $('saveSpBtnText').textContent = 'Save to Bible_Books.BookTheme';
+      $('brand').textContent = 'Bible Book Overview Scribe';
+      $('sub').textContent = 'Devotional-style Bible study • SharePoint Bible_Books';
+      $('appendSummaryBtn').style.display = 'none';
+    } else {
+      $('appendSummaryBtn').style.display = '';
+    }
 
     presetId=c.defaultPreset;
     fillPresets();
@@ -1384,7 +1403,14 @@ var SITE_PATH = "/sites/Bible_App";
 
   /* URL Parameters Ingestion */
   var qParams=new URLSearchParams(window.location.search);
-  var requestedPresetId = String(qParams.get('presetId') || qParams.get('instruction') || '').trim();
+  var bookOverviewContext = qParams.get('targetList') === 'Bible_Books' && qParams.get('mode') === 'devotional';
+  var bookOverviewItemId = bookOverviewContext ? String(qParams.get('itemId') || '').trim() : '';
+  var bookOverviewExpectedBookNum = bookOverviewContext ? String(qParams.get('bookNum') || '').trim() : '';
+  var bookOverviewName = bookOverviewContext ? String(qParams.get('bookName') || '').trim() : '';
+  var bookOverviewChapters = '';
+  var bookOverviewExistingTheme = '';
+  var bookOverviewRecordLoaded = false;
+  var requestedPresetId = String(qParams.get('presetId') || qParams.get('instruction') || (bookOverviewContext ? 'bible-book-overview' : '')).trim();
   var incomingYoutubeUrl = String(qParams.get('mediaUrl') || qParams.get('youtubeUrl') || qParams.get('yt') || '').trim();
   var powerAppsReturnUrl = String(qParams.get('appUrl') || qParams.get('returnUrl') || '').trim();
   // Prevent arbitrary script/data URL navigation from untrusted query strings.
@@ -1413,9 +1439,19 @@ var SITE_PATH = "/sites/Bible_App";
   if(qParams.get('topicId')) $('sermonTopicId').value=qParams.get('topicId');
   if(qParams.get('itemId')) {
     if(mode==='sermon') $('sermonTopicId').value=qParams.get('itemId');
-    else $('targetResourceId').value=qParams.get('itemId');
+    else if(!bookOverviewContext) $('targetResourceId').value=qParams.get('itemId');
   }
   var autoRunRequested = qParams.get('autoRun') === '1' && mode === 'devotional';
+  if (bookOverviewContext) {
+    $('bookOverviewRowId').value = bookOverviewItemId;
+    $('bookOverviewBookName').textContent = bookOverviewName;
+    $('mSermon').disabled = true;
+    $('mSermon').title = 'Book overview launched in Devotional mode';
+    ['saveLastChatSpBtn','saveFullChatSpBtn'].forEach(function(id){ $(id).title = 'Book overview: use Save Answer / Thread to BookTheme instead'; });
+    $('saveAiChatAnswerBtn').textContent = '💾 Save Answer to BookTheme';
+    $('saveFullAiChatAnswerBtn').textContent = '📚 Save Thread to BookTheme';
+    $('chatTargetRowId').readOnly = true;
+  }
   // A missing ID must never silently process the hard-coded sample item 17.
   var autoRunItemId = autoRunRequested ? (qParams.get('itemId') || '').trim() : '';
   if(qParams.get('saveMode')) $('sermonSaveMode').value=qParams.get('saveMode').toUpperCase();
@@ -4639,7 +4675,9 @@ function htmlToPlainText(html) {
     var btn = this; btn.disabled = true;
     $('syncStatus').textContent = '';
     try {
-      if (mode === 'sermon') {
+      if (bookOverviewContext) {
+        await saveBibleBookTheme(out.innerHTML, {automatic:false});
+      } else if (mode === 'sermon') {
         var token = await getMsalToken();
         var siteId = await resolveSiteId(token);
         await saveSermonToTopics(token, siteId);
@@ -5376,6 +5414,7 @@ if (pipelineErrors.length) {
   }
 
   function getActiveRowIdFromScreen(){
+    if (bookOverviewContext) return String($('bookOverviewRowId').value || '').trim();
     return (mode === 'sermon' ? ($('sermonTopicId').value.trim()) : ($('targetResourceId').value.trim())) || '';
   }
 
@@ -5453,7 +5492,7 @@ if (pipelineErrors.length) {
     if(!s) return;
     $('chatSessionTitle').value = s.title || '';
     $('chatTargetRowId').value = s.targetRowId || getActiveRowIdFromScreen();
-    $('chatRowLabel').textContent = (s.mode === 'sermon' ? 'Topic ID:' : 'Target Row ID:');
+    $('chatRowLabel').textContent = bookOverviewContext ? 'Bible_Books ID:' : (s.mode === 'sermon' ? 'Topic ID:' : 'Target Row ID:');
     updateChatPayloadMeter();
   }
 
@@ -5586,6 +5625,13 @@ if (pipelineErrors.length) {
   });
 
   function getChatContext(){
+    if (bookOverviewContext) {
+      return 'BIBLE BOOK OVERVIEW CONTEXT\nBook: ' + bookOverviewName +
+        '\nChapter count: ' + bookOverviewChapters +
+        '\nSharePoint list: Bible_Books; output field: BookTheme\n\nGUIDING INSTRUCTIONS:\n' + getInstr() +
+        '\n\nBOOK METADATA AND EXISTING OVERVIEW:\n' + page.value.slice(0,18000) +
+        '\n\nCURRENT GENERATED NOTES:\n' + (out.innerText || '').slice(0,12000);
+    }
     var notesText = (out.innerText || '').trim();
     var title = ($('title').value || '').trim();
     var devoDate = $('devoDate').value || '';
@@ -5860,6 +5906,7 @@ if (pipelineErrors.length) {
     var active = getActiveSession();
     if(!active || !active.messages.length){ alert('Please have a chat conversation first before saving.'); return; }
     
+    if (bookOverviewContext) { toast('Book overview: use Save Answer / Thread to BookTheme.'); return; }
     var rowId = $('chatTargetRowId').value.trim() || active.targetRowId || getActiveRowIdFromScreen();
     var sMode = active.mode || mode;
 
@@ -5970,6 +6017,7 @@ if (pipelineErrors.length) {
      Resources (devotional) or Devotional_Topics (sermon).
      Never called by automatic launches and never modifies history fields. */
   async function pushChatAnswerToPowerApps(isFullThread, triggerBtn){
+    if (bookOverviewContext) return saveBibleBookChatAnswer(isFullThread, triggerBtn);
     var active = getActiveSession();
     if (!active || !active.messages || !active.messages.length) {
       toast('Ask a question before posting a chat answer.');
@@ -6394,6 +6442,194 @@ if (pipelineErrors.length) {
     }
   }
 
+
+  /* Book overview is a narrowly scoped, separate Graph target. No Resources,
+     Devotional_Topics or Family_Insights writes are performed for this launch. */
+  function validatedBookOverviewId(value) {
+    var id = String(value == null ? '' : value).trim();
+    if (!/^[1-9][0-9]*$/.test(id)) throw new Error('A valid Bible_Books SharePoint item ID is required.');
+    return id;
+  }
+
+  async function readBibleBookRecord(rowId) {
+    var id = validatedBookOverviewId(rowId);
+    var token = await getMsalToken();
+    var siteId = await resolveSiteId(token);
+    var listId = await getListId(token, siteId, 'Bible_Books');
+    var base = 'https://graph.microsoft.com/v1.0/sites/' + siteId + '/lists/' + listId + '/items/' + id;
+    var res = await fetch(base + '?expand=fields', {headers:{Authorization:'Bearer ' + token}});
+    if (!res.ok) {
+      var detail = await res.text();
+      throw new Error('Bible_Books #' + id + ' could not be read (HTTP ' + res.status + '): ' + detail.slice(0,300));
+    }
+    var record = await res.json();
+    var fields = record.fields || {};
+    if (bookOverviewExpectedBookNum && String(fields.BookNum || '') !== bookOverviewExpectedBookNum) {
+      throw new Error('Selected BookNum does not match Bible_Books row #' + id + '; refusing to save to the wrong book.');
+    }
+    return {id:id, token:token, base:base, fields:fields};
+  }
+
+  async function pullBibleBookData(rowId) {
+    bookOverviewRecordLoaded = false;
+    var rec = await readBibleBookRecord(rowId);
+    bookOverviewItemId = rec.id;
+    var f = rec.fields;
+    bookOverviewName = String(f.BookName || f.Title || bookOverviewName || 'Bible Book').trim();
+    bookOverviewChapters = String(f.ChapterCount || '');
+    bookOverviewExistingTheme = String(f.BookTheme || '');
+    bookOverviewRecordLoaded = true;
+    $('bookOverviewRowId').value = rec.id;
+    $('bookOverviewBookName').textContent = bookOverviewName + ' (' + (bookOverviewChapters || '?') + ' chapters)';
+    $('title').value = bookOverviewName + ' — Book Overview';
+    page.value = 'BOOK: ' + bookOverviewName +
+      '\nSHAREPOINT BOOK ID: ' + rec.id +
+      '\nBOOK NUM: ' + String(f.BookNum || '') +
+      '\nCHAPTER COUNT: ' + bookOverviewChapters +
+      '\n\nEXISTING BOOK OVERVIEW (editable context, if present):\n' +
+      (bookOverviewExistingTheme ? htmlToPlainText(bookOverviewExistingTheme) : '(None yet)') +
+      '\n\nNOTE: Complete chapter Scripture text has not been fetched. ' +
+      'Write a careful biblical overview; avoid unverified direct quotations.';
+    out.innerHTML = bookOverviewExistingTheme || '';
+    checkNotesState();
+    updateUI();
+    logSync('✓ Loaded Bible_Books #' + rec.id + ' — ' + bookOverviewName + '.');
+    toast('Bible book and existing overview loaded.');
+    return rec.fields;
+  }
+
+  async function saveBibleBookTheme(html, opts) {
+    opts = opts || {};
+    var id = validatedBookOverviewId($('bookOverviewRowId').value);
+    if (!bookOverviewRecordLoaded) throw new Error('Pull and verify this Bible book before saving.');
+    if (id !== bookOverviewItemId) throw new Error('Book ID changed since the Graph pull. Pull the book again before saving.');
+    if (!html || !htmlToPlainText(html).trim() || out.querySelector('.loading, .err')) {
+      throw new Error('A nonempty, successful book overview is required before saving.');
+    }
+    var rec = await readBibleBookRecord(id);
+    var previous = String(rec.fields.BookTheme || '');
+    if (previous && !opts.automatic &&
+        !confirm('Replace the current BookTheme for ' + bookOverviewName +
+          '? This updates only Bible_Books.BookTheme; existing text will be overwritten.')) {
+      logSync('Book overview replacement cancelled.');
+      return false;
+    }
+    var response = await fetch(rec.base + '/fields', {
+      method:'PATCH',
+      headers:{Authorization:'Bearer ' + rec.token, 'Content-Type':'application/json'},
+      body:JSON.stringify({BookTheme:html})
+    });
+    if (!response.ok) {
+      var body = await response.text();
+      throw new Error('Bible_Books.BookTheme save failed (HTTP ' + response.status + '): ' + body.slice(0,400));
+    }
+    bookOverviewExistingTheme = html;
+    logSync('✓ Saved Bible_Books #' + id + '.BookTheme. Other lists and fields unchanged.');
+    toast('Bible book overview saved to BookTheme!');
+    return true;
+  }
+
+  async function saveBibleBookChatAnswer(isFullThread, triggerBtn) {
+    var active = getActiveSession();
+    if (!active || !active.messages || !active.messages.length ||
+        active.targetList !== 'Bible_Books' || String(active.targetRowId) !== bookOverviewItemId) {
+      toast('Start a Bible Book Q&A for this book before saving.');
+      return false;
+    }
+    var messages = isFullThread ? active.messages : active.messages.slice(-1);
+    if (messages.some(function(m){return !String(m.a || '').trim();})) {
+      toast('The chat answer is empty; nothing saved.'); return false;
+    }
+    var html = isFullThread ?
+      buildRichChatHtml(messages, true, new Date().toLocaleString(), 'devotional') :
+      mdToHtml(messages[0].a);
+    var btn = triggerBtn || $('saveAiChatAnswerBtn');
+    btn.disabled = true;
+    try {
+      var saved = await saveBibleBookTheme(html, {automatic:false});
+      return !!saved;
+    } catch(e) {
+      logSync('❌ Could not save book chat answer: ' + e.message);
+      alert(e.message);
+      return false;
+    } finally { btn.disabled = false; }
+  }
+
+  $('pullBibleBookBtn').addEventListener('click', async function() {
+    this.disabled = true;
+    try {
+      await pullBibleBookData($('bookOverviewRowId').value);
+    } catch (e) {
+      logSync('❌ Bible book pull: ' + e.message);
+      alert('Could not load Bible book: ' + e.message);
+    } finally { this.disabled = false; }
+  });
+
+  async function runInteractiveBookOverviewChat(itemId, question) {
+    try {
+      await pullBibleBookData(itemId);
+      if (requestedPresetId) {
+        await ensureSharePointInstructions(true);
+        selectRequestedPreset(requestedPresetId);
+      }
+      var id = validatedBookOverviewId(itemId);
+      var session = chatSessions.find(function(x) {
+        return x.mode === 'devotional' && x.targetList === 'Bible_Books' && String(x.targetRowId) === id;
+      }) || createNewSession(bookOverviewName + ' — Book Overview Q&A');
+      session.mode = 'devotional';
+      session.targetList = 'Bible_Books';
+      session.targetRowId = id;
+      currentSessionId = session.id;
+      sessionsSave();
+      if (!helpDlg.open) {
+        if (helpDlg.showModal) helpDlg.showModal();
+        else helpDlg.setAttribute('open','');
+      }
+      showHelpTab('ask');
+      var q = String(question || '').trim();
+      if (q) {
+        $('askQ').value = q;
+        await submitChatQuestion();
+      }
+      logSync('✓ Book overview chat ready for ' + bookOverviewName +
+        '. Generated Q&A is not saved to BookTheme until you explicitly choose Save.');
+    } catch(e) {
+      logSync('❌ Bible book chat launch: ' + e.message);
+      alert('Book overview chat could not initialize: ' + e.message);
+    }
+  }
+
+  async function runAutoBibleBookOverview(itemId) {
+    if (autoRunActive) return;
+    autoRunActive = true;
+    try {
+      autoRunProgress('[Step 1/4] Authenticating Microsoft Graph...',
+        'Loading Bible_Books and confirming the selected SharePoint row ID.', false);
+      if (typeof msalApp.initialize === 'function') await msalApp.initialize();
+      await pullBibleBookData(itemId);
+      autoRunProgress('[Step 2/4] Loading AI instruction...',
+        'Using Bible Book Overview preset from SharePoint or the built-in fallback.', false);
+      await ensureSharePointInstructions(true);
+      if (requestedPresetId) selectRequestedPreset(requestedPresetId);
+      autoRunProgress('[Step 3/4] Generating chapter-by-chapter book overview...',
+        'Gemini is creating the Bible book study outline in Devotional mode.', false);
+      await runGeminiDevotional('gemini-3.5-flash-lite', getFullPromptText(), {automated:true});
+      autoRunProgress('[Step 4/4] Saving Bible_Books.BookTheme...',
+        'Updating only the selected Bible book overview, preserving the other SharePoint lists.', false);
+      await saveBibleBookTheme(out.innerHTML, {automatic:true});
+      autoRunProgress('✓ Bible Book Overview complete',
+        'BookTheme saved for ' + bookOverviewName + '. The updated overview is available in Power Apps after refresh.', false, null, true);
+      if (qParams.get('autoClose') !== '0' && !powerAppsReturnUrl) {
+        autoRunCloseTimer = setTimeout(function(){autoRunCloseTimer = null; window.close();},3500);
+      }
+    } catch(e) {
+      logSync('❌ Bible Book auto-run failed: ' + e.message);
+      autoRunProgress('Bible Book Overview not completed',
+        e.message + '\nBookTheme was not replaced unless Graph reported a successful PATCH.', true,
+        function(){runAutoBibleBookOverview(itemId);}, true);
+    } finally { autoRunActive = false; }
+  }
+
   /* URL-based orchestration controller. Intentionally waits for initialization. */
   var autoRunActive = false;
   var autoRunHasAuthenticated = false;
@@ -6409,7 +6645,7 @@ if (pipelineErrors.length) {
       var panel = document.createElement('section');
       panel.style.cssText = 'max-width:560px;width:100%;background:#fff;border-radius:16px;padding:30px;color:#1D1930;box-shadow:0 24px 72px #0003;font-family:Segoe UI,Arial,sans-serif';
       var title = document.createElement('h2');
-      title.textContent = 'Devotional Scribe · Automatic Processing';
+      title.textContent = bookOverviewContext ? 'Bible Book Overview · Automatic Processing' : 'Devotional Scribe · Automatic Processing';
       title.style.cssText = 'margin:0 0 15px;font-size:21px';
       var step = document.createElement('p');
       step.id = 'autoRunStep';
@@ -6583,7 +6819,20 @@ if (pipelineErrors.length) {
   // Apply URL preset immediately from cache, then resolve it again when a
   // fresh SharePoint library fetch becomes available.
   if (requestedPresetId) selectRequestedPreset(requestedPresetId);
-  if (openChatRequested) {
+  if (bookOverviewContext) {
+    $('bookOverviewRowId').value = bookOverviewItemId;
+    if (openChatRequested) {
+      setTimeout(function(){runInteractiveBookOverviewChat(bookOverviewItemId, incomingChatQuestion);},600);
+    } else if (autoRunRequested) {
+      setTimeout(function(){runAutoBibleBookOverview(bookOverviewItemId);},500);
+    } else if (cachedAccs.length) {
+      setTimeout(function(){pullBibleBookData(bookOverviewItemId).then(function(){
+        return ensureSharePointInstructions(false);
+      }).then(function(){if (requestedPresetId) selectRequestedPreset(requestedPresetId);}).catch(function(e){
+        logSync('Book overview manual-load note: ' + e.message);
+      });},200);
+    }
+  } else if (openChatRequested) {
     // Interactive chat takes priority over autoRun: answers must never
     // trigger the unattended SharePoint save/auto-close controller.
     setTimeout(function(){
