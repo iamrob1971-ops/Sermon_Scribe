@@ -4575,7 +4575,7 @@ function htmlToPlainText(html) {
 
       var fields = d.fields || {};
       excludedSermonRefs.clear();
-      if (fields.Title) $('title').value = fields.Title;
+      $('title').value = fields.Title || '';
       
       if (fields.Theme_Name) {
         var opts = Array.from($('themeSelect').options).map(function(o){ return o.value; });
@@ -4592,6 +4592,8 @@ function htmlToPlainText(html) {
       // 1. Load Raw Transcript into Left Box and extract any embedded snips
       var rawTranscriptHtml = fields.StudyNotes_HTML || '';
       pageAttachedImages = [];
+      page.value = '';
+      renderPageImgBar();
 
       if (rawTranscriptHtml) {
         var tmp = document.createElement('div');
@@ -4616,11 +4618,15 @@ function htmlToPlainText(html) {
 
       // 2. Load AI Summary into Right-Hand Box (KeyHighlights_HTML)
       var aiSummary = fields.KeyHighlights_HTML || '';
+      out.innerHTML = '';
       if (aiSummary) {
         out.innerHTML = aiSummary;
         decorateScriptureReferences(out);
         checkNotesState();
       }
+
+      updateUI();
+      checkNotesState();
 
     // 3. REOPEN PUBLISHED Q&A FIRST, falling back to historical summaries.
       var publishedChat = String(fields.AI_Chat_Answer || fields.AIChatAnswer || '').trim();
@@ -7036,6 +7042,18 @@ if (pipelineErrors.length) {
     }
   }
 
+  async function pullHubTopicOnLaunch() {
+    try {
+      if (typeof msalApp.initialize === 'function') await msalApp.initialize();
+      await pullSermonData(chatTargetItemId);
+      await ensureSharePointInstructions(false);
+      if (requestedPresetId) selectRequestedPreset(requestedPresetId);
+    } catch(e) {
+      logSync('Hub topic automatic pull failed: ' + e.message);
+      alert('Could not load selected topic. Sign in and click Pull before editing or saving. ' + e.message);
+    }
+  }
+
   var cachedAccs=msalApp.getAllAccounts();
   if(cachedAccs.length>0) updateUserUI(cachedAccs[0]);
 
@@ -7062,6 +7080,12 @@ if (pipelineErrors.length) {
     setTimeout(function(){
       runInteractiveChatLauncher(chatTargetItemId, incomingChatQuestion);
     }, 600);
+  } else if (mode === 'sermon' && qParams.get('pullTopic') === '1' && /^[1-9][0-9]*$/.test(chatTargetItemId)) {
+    setTimeout(function(){
+      var pullButton = $('pullSermonBtn');
+      pullButton.disabled = true;
+      pullHubTopicOnLaunch().finally(function(){pullButton.disabled = false;});
+    }, 300);
   } else if (autoRunRequested) {
     setTimeout(function(){runAutoDevotionalOrchestrator(autoRunItemId);}, 500);
   } else if (cachedAccs.length) {
