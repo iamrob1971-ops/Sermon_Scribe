@@ -254,6 +254,11 @@ dialog.help::backdrop{background:rgba(29,25,48,.48)}
 .mode-badge.devotional{background:#DCFCE7;color:#166534}
 .session-del{border:0;background:none;color:#94A3B8;cursor:pointer;font-size:13px;padding:2px 6px;border-radius:4px;line-height:1}
 .session-del:hover{color:#DC2626;background:#FEE2E2}
+.session-pin{border:0;background:none;color:#94A3B8;cursor:pointer;font-size:13px;padding:2px 4px;border-radius:4px;line-height:1}
+.session-pin:hover{color:var(--violet);background:var(--violet-t)}
+.session-pin[aria-pressed="true"]{color:var(--violet);font-weight:700}
+.session-actions{display:flex;align-items:center;flex:none;gap:2px}
+.session-section-label{font-size:10px;font-weight:700;text-transform:uppercase;color:var(--muted);letter-spacing:.04em;padding:5px 4px 2px}
 
 .ask-panel{display:flex;flex-direction:column;padding:12px 18px 14px;gap:8px;overflow:hidden}
 .chat-session-meta{display:flex;gap:10px;align-items:center;padding:6px 10px;background:#fff;border:1px solid var(--line);border-radius:8px}
@@ -5455,7 +5460,17 @@ if (pipelineErrors.length) {
   }
 
   function sessionsSave(){
-    try { store(CHAT_SESSIONS_KEY, JSON.stringify(chatSessions.slice(0, 15))); } catch(e){}
+    // Retain every pinned conversation plus the 15 newest unpinned conversations.
+    var unpinnedKept = 0;
+    chatSessions = chatSessions.filter(function(s){
+      if(s.pinned) return true;
+      return ++unpinnedKept <= 15;
+    });
+    try {
+      localStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify(chatSessions));
+    } catch(e) {
+      toast('Unable to save chat history: browser storage may be full. Save important chats to SharePoint.');
+    }
   }
 
   function getActiveSession(){
@@ -5480,7 +5495,8 @@ if (pipelineErrors.length) {
       mode: mode,
       targetRowId: getActiveRowIdFromScreen(),
       createdAt: Date.now(),
-      messages: []
+      messages: [],
+      pinned: false
     };
     chatSessions.unshift(newSession);
     currentSessionId = newId;
@@ -5491,7 +5507,18 @@ if (pipelineErrors.length) {
   function renderSidebarSessions(){
     var container = $('sessionList');
     container.innerHTML = '';
-    chatSessions.forEach(function(s){
+    var sortedSessions = chatSessions.filter(function(s){ return !!s.pinned; })
+      .concat(chatSessions.filter(function(s){ return !s.pinned; }));
+    var lastSection = '';
+    sortedSessions.forEach(function(s){
+      var section = s.pinned ? 'Pinned' : 'Recent';
+      if(section !== lastSection){
+        var sectionLabel = document.createElement('div');
+        sectionLabel.className = 'session-section-label';
+        sectionLabel.textContent = section === 'Pinned' ? 'Pinned Chats' : 'Recent Chats';
+        container.appendChild(sectionLabel);
+        lastSection = section;
+      }
       var div = document.createElement('div');
       div.className = 'session-item' + (s.id === currentSessionId ? ' active' : '');
       
@@ -5515,6 +5542,22 @@ if (pipelineErrors.length) {
         askRender();
       });
 
+      var actions = document.createElement('div');
+      actions.className = 'session-actions';
+      var pinBtn = document.createElement('button');
+      pinBtn.className = 'session-pin';
+      pinBtn.type = 'button';
+      pinBtn.setAttribute('aria-pressed', s.pinned ? 'true' : 'false');
+      pinBtn.title = s.pinned ? 'Unpin chat (eligible for history cleanup)' : 'Pin chat to keep it in local history';
+      pinBtn.setAttribute('aria-label', pinBtn.title);
+      pinBtn.textContent = s.pinned ? '📌' : '♧';
+      pinBtn.addEventListener('click', function(ev){
+        ev.stopPropagation();
+        s.pinned = !s.pinned;
+        sessionsSave();
+        renderSidebarSessions();
+        toast(s.pinned ? 'Chat pinned locally' : 'Chat unpinned');
+      });
       var delBtn = document.createElement('button');
       delBtn.className = 'session-del';
       delBtn.type = 'button';
@@ -5535,8 +5578,10 @@ if (pipelineErrors.length) {
         toast('Chat session deleted');
       });
 
+      actions.appendChild(pinBtn);
+      actions.appendChild(delBtn);
       div.appendChild(info);
-      div.appendChild(delBtn);
+      div.appendChild(actions);
       container.appendChild(div);
     });
   }
