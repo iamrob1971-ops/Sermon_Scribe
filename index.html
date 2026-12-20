@@ -1092,12 +1092,17 @@ var SITE_PATH = "/sites/Bible_App";
     $('devotionalCtx').style.display=(m==='devotional' && !bookOverviewContext?'flex':'none');
     $('bookOverviewCtx').style.display=(m==='devotional' && bookOverviewContext?'flex':'none');
     if (m==='devotional' && bookOverviewContext) {
-      $('saveSpBtnText').textContent = 'Save to Bible_Books.BookTheme';
+      $('saveSpBtnText').textContent = 'Save / Replace BookTheme';
       $('brand').textContent = 'Bible Book Overview Scribe';
       $('sub').textContent = 'Devotional-style Bible study • SharePoint Bible_Books';
-      $('appendSummaryBtn').style.display = 'none';
+      $('appendSummaryBtn').style.display = '';
+      $('appendSummaryBtn').textContent = 'Append to BookTheme';
+      $('copyNotes').textContent = 'Copy formatted study';
+      $('emailDigestText').textContent = '✉️ Email Book Study';
     } else {
       $('appendSummaryBtn').style.display = '';
+      $('appendSummaryBtn').textContent = '📝 Append Summary Only';
+      $('copyNotes').textContent = 'Copy notes';
     }
 
     presetId=c.defaultPreset;
@@ -1410,6 +1415,7 @@ var SITE_PATH = "/sites/Bible_App";
 
   /* URL Parameters Ingestion */
   var qParams=new URLSearchParams(window.location.search);
+  var passageStudyContext = qParams.get('targetList') === 'Resources' && ['chapter','verse'].includes(qParams.get('studyScope')) && qParams.get('mode') === 'devotional';
   var bookOverviewContext = qParams.get('targetList') === 'Bible_Books' && qParams.get('mode') === 'devotional';
   var bookOverviewItemId = bookOverviewContext ? String(qParams.get('itemId') || '').trim() : '';
   var bookOverviewExpectedBookNum = bookOverviewContext ? String(qParams.get('bookNum') || '').trim() : '';
@@ -1449,8 +1455,8 @@ var SITE_PATH = "/sites/Bible_App";
     else if(!bookOverviewContext) $('targetResourceId').value=qParams.get('itemId');
   }
   var autoRunRequested = qParams.get('autoRun') === '1' && mode === 'devotional';
-  if (qParams.get('targetList') === 'Resources' && qParams.get('studyScope') === 'chapter' && qParams.get('mode') === 'devotional') {
-    launchChapterStudy();
+  if (passageStudyContext) {
+    // Launch after all model, authentication and instruction settings initialize.
   } else if (bookOverviewContext) {
     $('bookOverviewRowId').value = bookOverviewItemId;
     $('bookOverviewBookName').textContent = bookOverviewName;
@@ -3801,6 +3807,58 @@ var SITE_PATH = "/sites/Bible_App";
     return html;
   }
 
+  // The study views accept legacy Markdown and rich HTML. Strip unsafe markup
+  // before inserting content from the list into the page or clipboard.
+  function studyHtml(raw) {
+    raw=String(raw||'');
+    if (!/<(?:p|div|h[1-6]|ul|ol|li|strong|em|b|i|br|hr|blockquote|table|pre)(?:\s|>|\/)/i.test(raw)) return mdToHtml(raw);
+    var t=document.createElement('template');t.innerHTML=raw;
+    var allowed=new Set(['P','DIV','H1','H2','H3','H4','H5','H6','UL','OL','LI','STRONG','EM','B','I','BR','HR','BLOCKQUOTE','TABLE','THEAD','TBODY','TR','TD','TH','PRE','CODE','SPAN']);
+    t.content.querySelectorAll('*').forEach(function(n){
+      if (['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','SVG','MATH','TEMPLATE'].includes(n.tagName)) {n.remove();return;}
+      if (!allowed.has(n.tagName)){n.replaceWith(...n.childNodes);return;}
+      Array.from(n.attributes).forEach(function(a){n.removeAttribute(a.name);});
+    });
+    return t.innerHTML;
+  }
+  function studyMarkdown(raw) {
+    raw=String(raw||'');
+    if(!/<(?:p|div|h[1-6]|ul|ol|li|strong|em|b|i|br|hr|blockquote|table|pre)(?:\s|>|\/)/i.test(raw))return raw;
+    var t=document.createElement('template');t.innerHTML=studyHtml(raw);
+    function convert(n){
+      if(n.nodeType===3)return n.textContent;
+      var inner=Array.from(n.childNodes).map(convert).join('');
+      switch(n.tagName){
+        case 'H1':case 'H2':case 'H3':case 'H4':case 'H5':case 'H6':return '\n## '+inner.trim()+'\n\n';
+        case 'STRONG':case 'B':return '**'+inner+'**';
+        case 'EM':case 'I':return '*'+inner+'*';
+        case 'LI':return (n.parentElement?.tagName==='OL'?'1. ':'- ')+inner.trim()+'\n';
+        case 'UL':case 'OL':return '\n'+inner+'\n';
+        case 'P':case 'DIV':case 'BLOCKQUOTE':return inner+'\n\n';
+        case 'HR':return '\n---\n';
+        case 'BR':return '\n';
+        default:return inner;
+      }
+    }
+    return Array.from(t.content.childNodes).map(convert).join('').trim();
+  }
+  function studyAppend(previous, addition, label) {
+    if(!String(previous||'').trim()) return addition;
+    return previous+'<hr><h3>'+esc(label+' — '+new Date().toLocaleString())+'</h3>'+addition;
+  }
+  async function studyClipboard(html) {
+    if(!htmlToPlainText(html).trim()) throw Error('No study content to copy.');
+    await copyRich(html,htmlToPlainText(html));
+  }
+  function studyEmail(html,title) {
+    // Same Outlook workflow as the devotional digest: rich clipboard, then paste.
+    var url='https://outlook.office.com/mail/deeplink/compose?subject='+encodeURIComponent(title);
+    var draft=window.open(url,'_blank');
+    if(draft) try {draft.opener=null;} catch(ignored){}
+    return studyClipboard(html).then(function(){
+      toast(draft?'Formatted study copied. Paste into Outlook.':'Formatted study copied. Allow popups or open Outlook manually.');
+    });
+  }
  function checkNotesState(){
     var has=out.innerText.trim().length>0;
     $('copyNotes').disabled=!has;
@@ -4105,7 +4163,7 @@ var SITE_PATH = "/sites/Bible_App";
     } finally { button.disabled = false; }
   });
 
-  $('copyNotes').addEventListener('click',function(){copy(out.innerText.trim()).then(function(){toast('Notes copied (with edits)')})});
+  $('copyNotes').addEventListener('click',function(){(bookOverviewContext ? studyClipboard(studyHtml(out.innerHTML)) : copy(out.innerText.trim())).then(function(){toast('Notes copied (with edits)')}).catch(function(e){toast('Copy failed: '+e.message);})});
 
   /* =====================================================================
      SECTION 5 - MICROSOFT GRAPH & SHAREPOINT SAVE / PULL PIPELINE
@@ -4328,6 +4386,7 @@ function htmlToPlainText(html) {
     var formatted = html
       .replace(/<br\s*[\/]?>/gi, '\n')
       .replace(/<\/p>/gi, '\n\n')
+      .replace(/<\/h[1-6]>/gi, '\n\n')
       .replace(/<\/div>/gi, '\n')
       .replace(/<li[^>]*>/gi, '• ')
       .replace(/<\/li>/gi, '\n');
@@ -5203,6 +5262,7 @@ if (pipelineErrors.length) {
   $('appendSummaryBtn').addEventListener('click', async function(){
     var btn = this;
     var summaryHtml = out.innerHTML.trim();
+    if(bookOverviewContext){btn.disabled=true;try{await saveBibleBookTheme(summaryHtml,{mode:'append'});}catch(e){alert(e.message);}finally{btn.disabled=false;}return;}
     if (!summaryHtml) { alert('No summary generated to save.'); return; }
 
     btn.disabled = true;
@@ -5317,6 +5377,7 @@ if (pipelineErrors.length) {
 
   $('emailDigestBtn').addEventListener('click', function(){
     var title = $('title').value.trim() || 'Devotional & Family Focus';
+    if(bookOverviewContext){studyEmail(studyHtml(out.innerHTML),'Bible Book Study • '+title).catch(function(e){toast('Email copy failed: '+e.message);});return;}
     var notesText = out.innerText.trim();
 
     copy(notesText).then(function(){
@@ -6566,7 +6627,7 @@ if (pipelineErrors.length) {
     if (bookOverviewExpectedBookNum && String(fields.BookNum || '') !== bookOverviewExpectedBookNum) {
       throw new Error('Selected BookNum does not match Bible_Books row #' + id + '; refusing to save to the wrong book.');
     }
-    return {id:id, token:token, base:base, fields:fields};
+    return {id:id, token:token, base:base, fields:fields, etag:record.eTag||record['@odata.etag']};
   }
 
   async function pullBibleBookData(rowId) {
@@ -6589,7 +6650,7 @@ if (pipelineErrors.length) {
       (bookOverviewExistingTheme ? htmlToPlainText(bookOverviewExistingTheme) : '(None yet)') +
       '\n\nNOTE: Complete chapter Scripture text has not been fetched. ' +
       'Write a careful biblical overview; avoid unverified direct quotations.';
-    out.innerHTML = bookOverviewExistingTheme || '';
+    out.innerHTML = studyHtml(bookOverviewExistingTheme);
     checkNotesState();
     updateUI();
     logSync('✓ Loaded Bible_Books #' + rec.id + ' — ' + bookOverviewName + '.');
@@ -6607,22 +6668,21 @@ if (pipelineErrors.length) {
     }
     var rec = await readBibleBookRecord(id);
     var previous = String(rec.fields.BookTheme || '');
-    if (previous && !opts.automatic &&
-        !confirm('Replace the current BookTheme for ' + bookOverviewName +
-          '? This updates only Bible_Books.BookTheme; existing text will be overwritten.')) {
-      logSync('Book overview replacement cancelled.');
-      return false;
-    }
-    var response = await fetch(rec.base + '/fields', {
-      method:'PATCH',
-      headers:{Authorization:'Bearer ' + rec.token, 'Content-Type':'application/json'},
-      body:JSON.stringify({BookTheme:html})
-    });
+    if(previous !== bookOverviewExistingTheme) throw Error('BookTheme changed since loading. Pull the book again before saving.');
+    var append=opts.mode==='append';
+    html=studyHtml(html);
+    if(append && htmlToPlainText(html)===htmlToPlainText(previous)) throw Error('No new book study to append. Generate or edit new content first.');
+    if(previous && !confirm((append?'Append this study to':'Replace')+' the current BookTheme for '+bookOverviewName+'?')) return false;
+    var finalHtml=append?studyAppend(previous,html,'Additional Book Study'):html;
+    var headers={Authorization:'Bearer '+rec.token,'Content-Type':'application/json'};
+    if(rec.etag) headers['If-Match']=rec.etag;
+    var response=await fetch(rec.base+'/fields',{method:'PATCH',headers:headers,body:JSON.stringify({BookTheme:finalHtml})});
     if (!response.ok) {
       var body = await response.text();
       throw new Error('Bible_Books.BookTheme save failed (HTTP ' + response.status + '): ' + body.slice(0,400));
     }
-    bookOverviewExistingTheme = html;
+    bookOverviewExistingTheme = finalHtml;
+    out.innerHTML=studyHtml(finalHtml);checkNotesState();
     logSync('✓ Saved Bible_Books #' + id + '.BookTheme. Other lists and fields unchanged.');
     toast('Bible book overview saved to BookTheme!');
     return true;
@@ -6645,7 +6705,9 @@ if (pipelineErrors.length) {
     var btn = triggerBtn || $('saveAiChatAnswerBtn');
     btn.disabled = true;
     try {
-      var saved = await saveBibleBookTheme(html, {automatic:false});
+      var action=prompt('Save book research: type APPEND to preserve the overview or REPLACE to overwrite it.','APPEND');
+      if(!action||!['APPEND','REPLACE'].includes(action.trim().toUpperCase()))return false;
+      var saved = await saveBibleBookTheme(html, {mode:action.trim().toLowerCase()});
       return !!saved;
     } catch(e) {
       logSync('❌ Could not save book chat answer: ' + e.message);
@@ -6715,7 +6777,7 @@ if (pipelineErrors.length) {
       await runGeminiDevotional('gemini-3.5-flash-lite', getFullPromptText(), {automated:true});
       autoRunProgress('[Step 4/4] Saving Bible_Books.BookTheme...',
         'Updating only the selected Bible book overview, preserving the other SharePoint lists.', false);
-      await saveBibleBookTheme(out.innerHTML, {automatic:true});
+      if(!await saveBibleBookTheme(out.innerHTML, {automatic:true,mode:qParams.get('saveMode')?.toLowerCase()==='append'?'append':'replace'})) {autoRunProgress('Book save cancelled','No SharePoint changes made.',false,null,true);return;}
       autoRunProgress('✓ Bible Book Overview complete',
         'BookTheme saved for ' + bookOverviewName + '. The updated overview is available in Power Apps after refresh.', false, null, true);
       if (qParams.get('autoClose') !== '0' && !powerAppsReturnUrl) {
@@ -6733,28 +6795,44 @@ if (pipelineErrors.length) {
   /* Isolated chapter study route: never enter ordinary devotional save pipeline. */
   async function launchChapterStudy() {
     const book=Number(qParams.get('bookNum')), chapter=Number(qParams.get('chapter'));
-    const name=String(qParams.get('bookName')||'Bible').trim(), ref=name+' '+chapter;
-    const instructionId=qParams.get('presetId')||'bible-chapter-deep-dive';
+    const isVerse=qParams.get('studyScope')==='verse', scopeLabel=isVerse?'Verse':'Chapter', resourceType=isVerse?'Verse':'ChapterSummary';
+    const start=Number(qParams.get('startKey')),end=Number(qParams.get('endKey')||qParams.get('startKey'));
+    const startVerse=start%1000,endVerse=end%1000;
+    const name=String(qParams.get('bookName')||'Bible').trim(), ref=name+' '+chapter+(isVerse?':'+startVerse+(endVerse!==startVerse?'–'+endVerse:''):'');
+    const defaultPreset=isVerse?'bible-verse-deep-dive':'bible-chapter-deep-dive';
+    const instructionId=qParams.get('presetId')||defaultPreset;
     const dialog=document.createElement('dialog');
     dialog.style.cssText='width:min(960px,94vw);max-height:92vh;padding:22px;overflow:auto;border:1px solid #64748b;border-radius:12px;background:#fff;color:#172033';
-    dialog.innerHTML='<h2 id="csTitle"></h2><p>ChapterSummary · Resources · Devotional mode</p><p id="csStatus" role="status">Connect to SharePoint to load the chapter.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Chapter study record"></select><button id="csGenerate">Generate all three</button><button id="csSave">Save all three</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;gap:8px;margin:12px 0"></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (optional, does not save)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button id="csAsk">Ask about this chapter</button><pre id="csAnswer" style="white-space:pre-wrap"></pre><p><button id="csExit">Exit chapter study</button></p>';
+    dialog.innerHTML='<h2 id="csTitle"></h2><p id="csDestination"></p><p id="csStatus" role="status">Connect to SharePoint to load the study.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Study record"></select><button class="btn accent" id="csGenerate">Generate study</button><button class="btn success" id="csSave">Save / Replace</button><button class="btn" id="csAppend">Save / Append</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn" id="csEdit">Edit section</button><button class="btn" id="csCopy">Copy formatted section</button><button class="btn" id="csCopyAll">Copy full study</button><button class="btn" id="csEmail">✉️ Email study</button></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (optional, does not save automatically)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button class="btn" id="csAsk">Ask about this passage</button><button class="btn" id="csCopyAnswer">Copy answer</button><button class="btn" id="csSaveAnswer">Append answer to research</button><div id="csAnswer" style="line-height:1.65"></div><p><button class="btn" id="csExit">Exit study</button></p>';
     document.body.appendChild(dialog);
     dialog.addEventListener('cancel',e=>e.preventDefault());
     dialog.showModal();
     const el=id=>dialog.querySelector('#'+id), status=t=>el('csStatus').textContent=t;
-    el('csTitle').textContent=ref+' — Chapter Study';
-    const keys=['Body','AdditionalCommentary','Related_Prayer'], labels=['Exposition','Additional Commentary','Prayer'];
-    const editors={}; let active=0;
+    el('csTitle').textContent=ref+' — '+scopeLabel+' Study';
+    el('csDestination').textContent=resourceType+' · Resources · Devotional mode';
+    const keys=isVerse?['Abstract','Body','AdditionalCommentary','BibleCrossRef','MeaningApplication','Related_Prayer']:['Body','AdditionalCommentary','Related_Prayer'];
+    const labels=isVerse?['Summary','Exposition','Commentary','Cross-References','Application','Prayer']:['Exposition','Additional Commentary','Prayer'];
+    const editors={},previews={}; let active=0,editing=false,answerHtml='';
     keys.forEach((k,i)=>{
-      const b=document.createElement('button'); b.textContent=labels[i]; b.type='button'; b.onclick=()=>switchTab(i); el('csTabs').appendChild(b);
+      const b=document.createElement('button'); b.className='btn'; b.textContent=labels[i]; b.type='button'; b.onclick=()=>switchTab(i); el('csTabs').appendChild(b);
       const area=document.createElement('textarea'); area.rows=19; area.style.cssText='width:100%;font:inherit;line-height:1.5'; area.setAttribute('aria-label',labels[i]); editors[k]=area; el('csEditors').appendChild(area);
+      const preview=document.createElement('article');preview.style.cssText='min-height:220px;max-height:52vh;overflow:auto;padding:18px;border:1px solid #cbd5e1;border-radius:8px;line-height:1.65;background:#f8fafc';previews[k]=preview;el('csEditors').appendChild(preview);
+      area.addEventListener('input',()=>renderStudy());
     });
-    function switchTab(i){active=i; keys.forEach((k,j)=>{editors[k].hidden=j!==i; el('csTabs').children[j].setAttribute('aria-pressed',String(j===i));});}
-    switchTab(0);
-    let loaded=false,busy=false,resourceBase='',records=[],original={},scripture='',instruction='',resourceCols={},target=null;
+    function sectionHtml(k){return editors[k].value===String(original[k+'Text']||'')?studyHtml(original[k]):mdToHtml(editors[k].value);}
+    function renderStudy(){keys.forEach((k,j)=>{editors[k].hidden=j!==active||!editing;previews[k].hidden=j!==active||editing;previews[k].innerHTML=sectionHtml(k)||'<p>No study content yet.</p>';el('csTabs').children[j].setAttribute('aria-pressed',String(j===active));});el('csEdit').textContent=editing?'Show formatted section':'Edit section';}
+    function switchTab(i){active=i;editing=false;renderStudy();}
+    let loaded=false,busy=false,resourceBase='',records=[],original={},scripture='',selectedText='',supplement='',instruction='',resourceCols={},target=null;
+    switchTab(isVerse?1:0);
+    function fullHtml(){return '<h2>'+esc(ref+' — '+scopeLabel+' Study')+'</h2>'+keys.map((k,i)=>sectionHtml(k)?'<h3>'+esc(labels[i])+'</h3>'+sectionHtml(k):'').join('');}
+    el('csEdit').onclick=()=>{editing=!editing;renderStudy();};
+    el('csCopy').onclick=()=>studyClipboard(sectionHtml(keys[active])).then(()=>status('Formatted section copied.')).catch(e=>status(e.message));
+    el('csCopyAll').onclick=()=>studyClipboard(fullHtml()).then(()=>status('Formatted full study copied.')).catch(e=>status(e.message));
+    el('csEmail').onclick=()=>studyEmail(fullHtml(),ref+' — '+scopeLabel+' Study').catch(e=>status(e.message));
+    el('csCopyAnswer').onclick=()=>studyClipboard(answerHtml).then(()=>status('Formatted research answer copied.')).catch(e=>status(e.message));
     const blank=x=>x===undefined||x===null||x==='';
     const fallback='Produce a deep, historically orthodox Reformed exposition of the selected chapter. Body: historical and literary context, outline, detailed passage-by-passage exposition, doctrines, Christ and gospel connections, application. AdditionalCommentary: relevant biblical cross references, historical theologians (distinguish paraphrase from quotation), confessional connections, careful original language observations where warranted. Related_Prayer: Scripture-grounded confession, thanksgiving, petitions and application. Avoid invented citations and quotations. Use the supplied WEBU text.';
-    function buttons(){el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded;el('csSave').disabled=busy||!loaded;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;el('csModel').disabled=busy;keys.forEach(k=>editors[k].disabled=busy||!loaded);}
+    function buttons(){['csAppend','csEdit','csCopy','csCopyAll','csEmail'].forEach(id=>el(id).disabled=busy||!loaded);el('csCopyAnswer').disabled=busy||!answerHtml;el('csSaveAnswer').disabled=busy||!loaded||!target||!answerHtml;el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded;el('csSave').disabled=busy||!loaded;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;el('csModel').disabled=busy;keys.forEach(k=>editors[k].disabled=busy||!loaded);}
     const primary=()=> $('freePrimaryModel').value.trim()||'gemini-3.5-flash';
     const fallbackModel=()=> $('freeFallbackModel').value.trim()||'gemini-3.5-flash-lite';
     const paidModel=()=> $('paidModel').value.trim()||'gemini-3.8-flash';
@@ -6779,35 +6857,55 @@ if (pipelineErrors.length) {
     const norm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
     async function columns(base,names){const cols=await pages(base+'/columns?$top=200');const map={};for(const n of names){const c=cols.find(c=>norm(c.name)===norm(n))||cols.find(c=>norm(c.displayName)===norm(n));if(!c)throw Error('Missing SharePoint column: '+n);map[n]=c.name;}return map;}
     function val(row,k){return (row.fields||{})[resourceCols[k]];}
-    function matches(row){return Number(val(row,'BookNum'))===book&&Number(val(row,'Chapter'))===chapter&&String(val(row,'ResourceType'))==='ChapterSummary'&&blank(val(row,'StartKey'))&&blank(val(row,'EndKey'));}
+    function matches(row){return Number(val(row,'BookNum'))===book&&Number(val(row,'Chapter'))===chapter&&String(val(row,'ResourceType'))===resourceType&&(isVerse?Number(val(row,'StartKey'))===start&&Number(val(row,'EndKey'))===end:blank(val(row,'StartKey'))&&blank(val(row,'EndKey')));}
     function dirty(){return keys.some(k=>editors[k].value!==String(original[k+'Text']||''));}
-    function choose(id){target=records.find(r=>String(r.id)===String(id))||null;original={};keys.forEach(k=>{original[k]=target?String(val(target,k)||''):'';original[k+'Text']=htmlToPlainText(original[k]);editors[k].value=original[k+'Text'];});el('csTarget').value=target?String(target.id):'';status(target?'Loaded Resources #'+target.id+'. Saving replaces only edited study fields.':'New chapter record — created only on Save.');}
+    function choose(id){target=records.find(r=>String(r.id)===String(id))||null;original={};keys.forEach(k=>{original[k]=target?String(val(target,k)||''):'';original[k+'Text']=studyMarkdown(original[k]);editors[k].value=original[k+'Text'];});answerHtml='';el('csAnswer').innerHTML='';editing=false;renderStudy();buttons();el('csTarget').value=target?String(target.id):'';status(target?'Loaded Resources #'+target.id+'. Saving replaces only edited study fields.':'New '+scopeLabel.toLowerCase()+' record — created only on Save.');}
     el('csTarget').onchange=()=>{if(dirty()&&!confirm('Discard unsaved chapter edits?')){el('csTarget').value=target?String(target.id):'';return;}choose(el('csTarget').value);};
     async function loadChapter(){
       loaded=false;buttons();
       if(!Number.isInteger(book)||book<1||book>66||!Number.isInteger(chapter)||chapter<1||chapter>150)throw Error('Invalid book or chapter.');
+      if(isVerse&&(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||Math.floor(start/1000)!==book*1000+chapter||Math.floor(end/1000)!==book*1000+chapter||startVerse<1||end<start))throw Error('Invalid same-chapter canonical verse range.');
       if(typeof msalApp.initialize==='function')await msalApp.initialize();
       const token=await getMsalToken(),site=await resolveSiteId(token);
       const base='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/';
       resourceBase=base+await getListId(token,site,'Resources');
       const vb=base+await getListId(token,site,'Bible_VerseText_Wide');
-      resourceCols=await columns(resourceBase,['Title','BookNum','Chapter','ResourceType','StartKey','EndKey','ScriptureRef','ResourceID','PublishDate',...keys]);
+      resourceCols=await columns(resourceBase,['Title','BookNum','Chapter','ResourceType','StartKey','EndKey','ScriptureRef','ResourceID','PublishDate','AINotes',...(isVerse?['ScriptureQuote']:[]),...keys]);
       const vc=await columns(vb,['BookNum','Chapter','Verse','WEBU']);
       function query(b,c,fields){return b+'/items?$expand=fields($select='+fields.join(',')+')&$filter='+encodeURIComponent('fields/'+c+' eq '+book)+'&$top=500';}
       const verseRows=await pages(query(vb,vc.BookNum,Object.values(vc)));
       const verses=verseRows.map(r=>r.fields||{}).filter(f=>Number(f[vc.BookNum])===book&&Number(f[vc.Chapter])===chapter).sort((a,b)=>Number(a[vc.Verse])-Number(b[vc.Verse]));
       if(!verses.length||verses.some((v,i)=>Number(v[vc.Verse])!==i+1||!String(v[vc.WEBU]||'').trim()))throw Error('No complete WEBU chapter text retrieved; no generation or save.');
       scripture=verses.map(v=>v[vc.Verse]+' '+htmlToPlainText(String(v[vc.WEBU]))).join('\n');
-      records=(await pages(query(resourceBase,resourceCols.BookNum,Object.values(resourceCols)))).filter(matches);
+      if(isVerse&&endVerse>verses.length)throw Error('Selected verse range is outside the loaded chapter.');
+      selectedText=isVerse?verses.filter(v=>Number(v[vc.Verse])>=startVerse&&Number(v[vc.Verse])<=endVerse).map(v=>v[vc.Verse]+' '+htmlToPlainText(String(v[vc.WEBU]))).join('\n'):'';
+      records=await findRecords();supplement='';
+      if(isVerse){
+        try{
+          const chapters=await pages(query(resourceBase,resourceCols.BookNum,[resourceCols.BookNum,resourceCols.Chapter,resourceCols.ResourceType,resourceCols.StartKey,resourceCols.EndKey,resourceCols.Body]));
+          const summary=chapters.filter(row=>Number(val(row,'Chapter'))===chapter&&String(val(row,'ResourceType'))==='ChapterSummary'&&blank(val(row,'StartKey'))&&blank(val(row,'EndKey')));
+          if(summary.length===1)supplement+='\nSaved chapter overview (secondary, not Scripture): '+htmlToPlainText(String(val(summary[0],'Body')||'')).slice(0,18000);
+        }catch(ignored){}
+        try{
+          const bb=base+await getListId(token,site,'Bible_Books');
+          const bc=await columns(bb,['BookNum','BookTheme']);
+          const books=await pages(query(bb,bc.BookNum,Object.values(bc)));
+          if(books.length===1)supplement+='\nSaved book overview (secondary, not Scripture): '+htmlToPlainText(String(books[0].fields[bc.BookTheme]||'')).slice(0,12000);
+        }catch(ignored){}
+      }
       await ensureSharePointInstructions(true);
       const selected=getAllPresets()[instructionId];
-      if(instructionId!=='bible-chapter-deep-dive'&&(!selected||!selected.text))throw Error('Requested instruction unavailable: '+instructionId);
-      instruction=selected&&selected.text||fallback;
-      el('csInstruction').textContent='Instruction: '+(selected?selected.label:'Bible Chapter — Expository & Reformed Deep Dive (built-in)')+' · '+verses.length+' WEBU verses loaded';
-      el('csTarget').replaceChildren(new Option('Create new ChapterSummary',''));
+      if(instructionId!==defaultPreset&&(!selected||!selected.text))throw Error('Requested instruction unavailable: '+instructionId);
+      instruction=selected&&selected.text||(isVerse?'Explain the selected verse(s) in the wider chapter and biblical book context. Scripture interprets Scripture; use historic Reformed theology with Augustine, Calvin, Owen, Henry, Spurgeon and Sproul where relevant. Distinguish paraphrases from documented quotations; never invent sources. Explain doctrines, relevant cross-references, practical application and a Scripture-grounded prayer.':fallback);
+      el('csInstruction').textContent='Instruction: '+(selected?selected.label:'Bible '+scopeLabel+' — Expository & Reformed Deep Dive (built-in)')+' · '+verses.length+' WEBU verses loaded';
+      el('csTarget').replaceChildren(new Option('Create new '+resourceType,''));
       records.forEach(r=>el('csTarget').add(new Option('#'+r.id+' — '+String(val(r,'Title')||ref),String(r.id))));
       choose(records.length===1?records[0].id:'');loaded=true;buttons();
       if(records.length>1)status('Multiple chapter summaries exist. Select the intended record or explicitly create a new one.');
+    }
+    async function findRecords(){
+      const filter=isVerse?'fields/'+resourceCols.StartKey+' eq '+start:'fields/'+resourceCols.BookNum+' eq '+book;
+      return (await pages(resourceBase+'/items?$expand=fields($select='+Object.values(resourceCols).join(',')+')&$filter='+encodeURIComponent(filter)+'&$top=500')).filter(matches);
     }
     async function gemini(prompt,json){
       const freeKey=getFreeKey(),paidKey=getPaidKey();
@@ -6857,50 +6955,72 @@ if (pipelineErrors.length) {
         }
       }
     }
-    function context(){return 'Selected chapter: '+ref+'\nWEBU Scripture:\n'+scripture+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
+    function context(){return 'Study focus: '+ref+'\nComplete chapter WEBU context:\n'+scripture+(isVerse?'\nSelected passage (primary focus):\n'+selectedText:'')+supplement+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
     async function generate(){
-      status('Generating three separate study sections…');
-      const raw=await gemini(instruction+'\n\n'+context()+'\nReturn ONLY one JSON object with exactly three string keys Body, AdditionalCommentary, Related_Prayer. Each value is substantial Markdown, not HTML. Focus exclusively on the selected chapter.',true);
+      status('Generating study sections…');
+      const raw=await gemini(instruction+'\n\n'+context()+'\nReturn ONLY one JSON object with these exact string keys: '+keys.join(', ')+'. Each value is substantive Markdown, not HTML. '+(isVerse?'Focus on selected verse(s), interpreting within the full chapter. Abstract is a brief summary; BibleCrossRef lists references and explanations.':'Focus on selected chapter.'),true);
       const result=JSON.parse(raw);
       if(!result||keys.some(k=>typeof result[k]!=='string'||!result[k].trim()))throw Error('Incomplete structured AI response. Existing study was not changed.');
-      keys.forEach(k=>editors[k].value=result[k]);status('Generated all three sections. Review tabs and Save.');
+      keys.forEach(k=>editors[k].value=result[k]);editing=false;renderStudy();status('Study generated. Review formatted tabs; Save / Replace or Save / Append.');
     }
-    async function save(automatic){
-      if(!loaded||keys.some(k=>!editors[k].value.trim()))throw Error('All three sections must contain text.');
-      const fields={};keys.forEach(k=>fields[resourceCols[k]]=editors[k].value===original[k+'Text']?original[k]:mdToHtml(editors[k].value));
+    async function save(automatic,append){
+      if(!loaded||keys.some(k=>!editors[k].value.trim()))throw Error('All study sections must contain text.');
+      const fields={};
+      keys.forEach(k=>{const changed=editors[k].value!==original[k+'Text'];if(append&&target&&!changed)return;let draft=editors[k].value;
+      if(append&&target&&original[k+'Text']&&draft.startsWith(original[k+'Text']))draft=draft.slice(original[k+'Text'].length).trim();
+      if(append&&target&&!draft.trim())return;
+      const html=changed?mdToHtml(draft):original[k];fields[resourceCols[k]]=append&&target?studyAppend(original[k],html,'Additional '+scopeLabel+' Study'):html;});
+      if(!Object.keys(fields).length)throw Error('No new content to append.');
       if(target){
         const current=await graph(resourceBase+'/items/'+target.id+'?$expand=fields');
-        if(!matches(current))throw Error('Record no longer matches the selected chapter.');
+        if(!matches(current))throw Error('Record no longer matches the selected study.');
         if(keys.some(k=>String(val(current,k)||'')!==original[k]))throw Error('SharePoint study changed since loading. Reload before saving.');
-        if(!automatic&&!confirm('Save changes to Resources #'+target.id+' for '+ref+'?'))return false;
+        if(!automatic&&!confirm((append?'Append changed sections to':'Replace study sections in')+' Resources #'+target.id+' for '+ref+'?'))return false;
         await graph(resourceBase+'/items/'+target.id+'/fields','PATCH',fields,current.eTag||current['@odata.etag']);
       }else{
-        const latest=(await pages(resourceBase+'/items?$expand=fields($select='+Object.values(resourceCols).join(',')+')&$filter='+encodeURIComponent('fields/'+resourceCols.BookNum+' eq '+book)+'&$top=500')).filter(matches);
-        if(latest.length&&(automatic||!confirm('A ChapterSummary already exists. Create an additional record?')))throw Error('Existing ChapterSummary found. Reload and select it before saving.');
-        Object.assign(fields,{[resourceCols.Title]:ref+' — Chapter Study',[resourceCols.BookNum]:book,[resourceCols.Chapter]:chapter,[resourceCols.ResourceType]:'ChapterSummary',[resourceCols.ScriptureRef]:ref,[resourceCols.ResourceID]:'AI-CH-'+book+'-'+chapter+'-'+Date.now(),[resourceCols.PublishDate]:new Date().toISOString()});
-        const created=await graph(resourceBase+'/items','POST',{fields});target={id:created.id}; 
+        const latest=await findRecords();
+        if(latest.length)throw Error('Matching study already exists. Reload and select it before saving.');
+        Object.assign(fields,{[resourceCols.Title]:ref+' — '+scopeLabel+' Study',[resourceCols.BookNum]:book,[resourceCols.Chapter]:chapter,[resourceCols.ResourceType]:resourceType,[resourceCols.ScriptureRef]:ref,[resourceCols.ResourceID]:isVerse?'AI-VERSE-'+start+'-'+end:'AI-CH-'+book+'-'+chapter+'-'+Date.now(),[resourceCols.PublishDate]:new Date().toISOString()});
+        if(isVerse)Object.assign(fields,{[resourceCols.StartKey]:start,[resourceCols.EndKey]:end,[resourceCols.ScriptureQuote]:selectedText});
+        const created=await graph(resourceBase+'/items','POST',{fields});target={id:created.id};
       }
       const savedId=target.id;
-      try {await loadChapter();choose(savedId);status('Saved all three fields to Resources #'+savedId+'. Refresh Power Apps to view.');}
+      try {await loadChapter();choose(savedId);status('Study '+(append?'appended':'saved')+' to Resources #'+savedId+'. Refresh Power Apps to view.');}
       catch(e){loaded=false;status('Graph confirmed save to Resources #'+savedId+'. Reload failed: '+e.message+'. Do not create another record; use Connect / Reload.');}
       return true;
+    }
+    async function ask(){
+      const q=el('csQuestion').value.trim();if(!q)throw Error('Enter a research question.');
+      const response=await gemini(instruction+'\n'+context()+'\nResearch question: '+q+'\nAnswer accurately, distinguish interpretation from textual evidence. Use Markdown.',false);
+      answerHtml='<h3>'+esc(q)+'</h3>'+mdToHtml(response);el('csAnswer').innerHTML=answerHtml;status('Research answer ready. No SharePoint write made.');
+    }
+    async function saveAnswer(){
+      if(!target||!answerHtml)throw Error('Save the primary study first, then generate a research answer.');
+      if(!confirm('Append this research answer to Resources #'+target.id+' AINotes?'))return;
+      const row=await graph(resourceBase+'/items/'+target.id+'?$expand=fields');
+      if(!matches(row))throw Error('Record no longer matches the selected study.');
+      const prior=String(val(row,'AINotes')||'');
+      await graph(resourceBase+'/items/'+target.id+'/fields','PATCH',{[resourceCols.AINotes]:studyAppend(prior,answerHtml,'Additional Research')},row.eTag||row['@odata.etag']);
+      answerHtml='';status('Research appended to AINotes. Primary exposition unchanged.');
     }
     async function act(fn){if(busy)return;busy=true;buttons();try{await fn();}catch(e){status('Error: '+e.message);}finally{busy=false;buttons();}}
     el('csLoad').onclick=()=>act(async()=>{if(dirty()&&!confirm('Discard unsaved edits and reload?'))return;await loadChapter();});
     el('csGenerate').onclick=()=>act(async()=>{if(dirty()&&!confirm('Replace unsaved edits with generated study?'))return;await generate();});
-    el('csSave').onclick=()=>act(()=>save(false));
-    el('csAsk').onclick=()=>act(async()=>{const q=el('csQuestion').value.trim();if(!q)throw Error('Enter a research question.');status('Researching chapter…');el('csAnswer').textContent=await gemini(context()+'\nResearch question: '+q+'\nAnswer accurately, distinguish interpretation from textual evidence.',false);status('Research answer ready. No SharePoint write made.');});
+    el('csSave').onclick=()=>act(()=>save(false,false));
+    el('csAppend').onclick=()=>act(()=>save(false,true));
+    el('csSaveAnswer').onclick=()=>act(saveAnswer);
+    el('csAsk').onclick=()=>act(ask);
     el('csExit').onclick=()=>{if(dirty()&&!confirm('Discard unsaved changes?'))return;window.location.href=window.location.pathname;};
     el('csQuestion').value=qParams.get('chatQ')||'';
     await act(async()=>{
       await loadChapter();
       if(qParams.get('autoRun')==='1'){
         if(records.length>1)throw Error('Multiple chapter studies found. Select one and generate manually.');
-        if(target&&!confirm('Auto-run will replace all three study fields in Resources #'+target.id+' for '+ref+'. Continue?'))return;
-        await generate();if(await save(true)&&qParams.get('autoClose')==='1'){setTimeout(()=>window.close(),2200);}
+        const append=qParams.get('saveMode')?.toLowerCase()==='append';
+        if(target&&!confirm('Auto-run will '+(append?'append to':'replace')+' the study fields in Resources #'+target.id+' for '+ref+'. Continue?'))return;
+        await generate();if(await save(true,append)&&qParams.get('autoClose')==='1'){setTimeout(()=>window.close(),2200);}
       }else if(qParams.get('openChat')==='1'&&el('csQuestion').value.trim()){
-        el('csAnswer').textContent=await gemini(context()+'\nResearch question: '+el('csQuestion').value.trim(),false);
-        status('Research answer ready. No SharePoint write made.');
+        await ask();
       }
     });
   }
@@ -7106,7 +7226,9 @@ if (pipelineErrors.length) {
   // Apply URL preset immediately from cache, then resolve it again when a
   // fresh SharePoint library fetch becomes available.
   if (requestedPresetId) selectRequestedPreset(requestedPresetId);
-  if (bookOverviewContext) {
+  if (passageStudyContext) {
+    launchChapterStudy();
+  } else if (bookOverviewContext) {
     $('bookOverviewRowId').value = bookOverviewItemId;
     if (openChatRequested) {
       setTimeout(function(){runInteractiveBookOverviewChat(bookOverviewItemId, incomingChatQuestion);},600);
