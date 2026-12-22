@@ -81,15 +81,15 @@ header.top{grid-column:1/-1;display:flex;align-items:center;justify-content:spac
 a.chip:hover{border-color:var(--gold)}
 .scripture-mention{cursor:help;text-decoration:underline dotted #9B7B38;text-underline-offset:3px;border-radius:3px}
 .scripture-mention:hover,.scripture-mention:focus-visible{background:var(--gold-t);outline-offset:2px}
-#verseHoverCard{position:fixed;z-index:100000;display:none;pointer-events:auto;width:min(490px,calc(100vw - 24px));max-height:min(66vh,520px);overflow:hidden;border-radius:10px;border:1px solid #CBD5E1;background:#fff;color:#1D1930;box-shadow:0 12px 36px #0003;font-size:14px;line-height:1.6}
-#verseHoverCard .verse-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 12px 6px}
-#verseHoverCard.verse-floating .verse-head{cursor:move;touch-action:none;user-select:none}
-#verseHoverCard.verse-floating .verse-head button{cursor:pointer}
-#verseHoverCard .verse-head strong{font-size:14px;color:#1E40AF;flex:1;min-width:90px}
-#verseHoverCard .verse-actions{display:flex;align-items:center;gap:4px}
-#verseHoverCard .verse-translations{display:flex;gap:4px;flex-wrap:wrap;padding:0 12px 9px;border-bottom:1px solid #E2E8F0}
-#verseHoverCard .verse-text{max-height:min(45vh,360px);overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 14px 14px;line-height:1.65;font-size:15px}
-#verseHoverCard .verse-source{padding:0 14px 10px;font-size:11px;color:#64748B}
+.verse-preview-card{position:fixed;z-index:100000;display:none;pointer-events:auto;width:min(490px,calc(100vw - 24px));max-height:min(66vh,520px);overflow:hidden;border-radius:10px;border:1px solid #CBD5E1;background:#fff;color:#1D1930;box-shadow:0 12px 36px #0003;font-size:14px;line-height:1.6}
+.verse-preview-card .verse-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:10px 12px 6px}
+.verse-preview-card.verse-floating .verse-head{cursor:move;touch-action:none;user-select:none}
+.verse-preview-card.verse-floating .verse-head button{cursor:pointer}
+.verse-preview-card .verse-head strong{font-size:14px;color:#1E40AF;flex:1;min-width:90px}
+.verse-preview-card .verse-actions{display:flex;align-items:center;gap:4px}
+.verse-preview-card .verse-translations{display:flex;gap:4px;flex-wrap:wrap;padding:0 12px 9px;border-bottom:1px solid #E2E8F0}
+.verse-preview-card .verse-text{max-height:min(45vh,360px);overflow-y:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 14px 14px;line-height:1.65;font-size:15px}
+.verse-preview-card .verse-source{padding:0 14px 10px;font-size:11px;color:#64748B}
 .verse-version-btn{border:1px solid #B8C7DE;background:#F8FAFC;color:#234A7B;border-radius:5px;padding:3px 7px;font:600 11px/1.3 'Segoe UI',sans-serif;cursor:pointer}
 .verse-version-btn:hover,.verse-version-btn:focus-visible{border-color:#315FBA;background:#E8F0FF}
 .verse-version-btn.active{background:#345C9D;color:#fff;border-color:#345C9D}
@@ -97,9 +97,9 @@ a.chip:hover{border-color:var(--gold)}
 .ribbon .verse-label-stack .lbl{line-height:1.2}
 .ribbon .verse-version-picker{display:flex;align-items:center;gap:3px;flex-shrink:0}
 .ribbon .verse-version-picker .verse-version-btn{font-size:10px;padding:3px 5px}
-#verseHoverCard .verse-close,#verseHoverCard .verse-pin{border:0;border-radius:5px;background:#EFF3F9;color:#1E40AF;cursor:pointer;font-size:12px;min-width:26px;min-height:26px;padding:2px 5px}
-#verseHoverCard .verse-pin[aria-pressed="true"]{background:#D1E9D9;color:#205332}
-#verseHoverCard .verse-close:hover,#verseHoverCard .verse-pin:hover{background:#E0E8F4}
+.verse-preview-card .verse-close,.verse-preview-card .verse-pin{border:0;border-radius:5px;background:#EFF3F9;color:#1E40AF;cursor:pointer;font-size:12px;min-width:26px;min-height:26px;padding:2px 5px}
+.verse-preview-card .verse-pin[aria-pressed="true"]{background:#D1E9D9;color:#205332}
+.verse-preview-card .verse-close:hover,.verse-preview-card .verse-pin:hover{background:#E0E8F4}
 
 /* Audio Progress Banner */
 .audio-queue-status{
@@ -1604,11 +1604,11 @@ var SITE_PATH = "/sites/Bible_App";
   var verseHoverReference = '';
   var verseHoverVersion = verseDefaultVersion;
   var verseHoverAnchor = null;
-  var verseHoverPinned = false;
-  var verseFloatingPosition = null;
-  var verseDrag = null;
+  var pinnedVerseCards = [];
+  var pinnedVerseZ = 99000;
   var verseHoverCard = document.createElement('div');
   verseHoverCard.id = 'verseHoverCard';
+  verseHoverCard.className = 'verse-preview-card';
   verseHoverCard.setAttribute('role', 'dialog');
   verseHoverCard.setAttribute('aria-label', 'Scripture translation preview');
   document.body.appendChild(verseHoverCard);
@@ -1742,7 +1742,7 @@ var SITE_PATH = "/sites/Bible_App";
      Clicking the original ribbon link still opens BibleGateway as before. */
   verseHoverCard.innerHTML =
     '<div class="verse-head">' +
-      '<strong id="verseHoverTitle"></strong>' +
+      '<strong class="verse-title"></strong>' +
       '<div class="verse-actions">' +
         '<button class="btn sm verse-ai-study" type="button" title="Research this passage with AI">✨ AI Study</button>' +
         '<button class="verse-pin" type="button" aria-pressed="false" title="Keep this verse card open">📌 Hold</button>' +
@@ -1778,7 +1778,6 @@ var SITE_PATH = "/sites/Bible_App";
   }
 
   function positionVerseHover(target) {
-    if (verseHoverPinned && verseFloatingPosition) { clampFloatingVerse(); return; }
     if (!target || !target.isConnected || verseHoverCard.style.display === 'none') return;
     var rect = target.getBoundingClientRect();
     var width = verseHoverCard.offsetWidth || Math.min(490, window.innerWidth - 24);
@@ -1800,20 +1799,15 @@ var SITE_PATH = "/sites/Bible_App";
     verseHoverCurrent = '';
     verseHoverReference = '';
     verseHoverAnchor = null;
-    verseHoverPinned = false;
-    verseFloatingPosition = null;
-    verseDrag = null;
-    verseHoverCard.classList.remove('verse-floating');
     verseHoverCard.style.display = 'none';
     verseHoverCard.querySelector('.verse-pin').setAttribute('aria-pressed','false');
     verseHoverCard.querySelector('.verse-pin').textContent = '📌 Hold';
   }
   function scheduleVerseHoverHide() {
-    if (verseHoverPinned) return;
     clearVerseHoverHideTimer();
     verseHideTimer = setTimeout(function() {
       // Allow mouse and keyboard travel between a verse and its controls.
-      if (verseHoverPinned || verseHoverCard.matches(':hover') ||
+      if (verseHoverCard.matches(':hover') ||
           verseHoverCard.contains(document.activeElement) ||
           (verseHoverAnchor && (verseHoverAnchor.matches(':hover') ||
             verseHoverAnchor === document.activeElement))) return;
@@ -1825,7 +1819,7 @@ var SITE_PATH = "/sites/Bible_App";
     if (!verseHoverReference || !verseHoverCurrent) return;
     var hoverToken = verseHoverCurrent;
     var version = verseHoverVersion;
-    verseHoverCard.querySelector('#verseHoverTitle').textContent =
+    verseHoverCard.querySelector('.verse-title').textContent =
       verseHoverReference + ' (' + version + ')';
     refreshPopupVersionButtons();
     var body = verseHoverCard.querySelector('.verse-text');
@@ -1853,7 +1847,6 @@ var SITE_PATH = "/sites/Bible_App";
     if (!reference) return;
     clearTimeout(verseHoverTimer);
     clearVerseHoverHideTimer();
-    if (verseHoverPinned) return; // Explicitly held until unpinned or closed.
     if (verseHoverReference === reference && verseHoverCard.style.display === 'block') {
       verseHoverAnchor = target;
       return;
@@ -1876,49 +1869,126 @@ var SITE_PATH = "/sites/Bible_App";
   verseHoverCard.querySelector('.verse-close').addEventListener('click', function() {
     hideVerseHover();
   });
-  verseHoverCard.querySelector('.verse-pin').addEventListener('click', function() {
-    verseHoverPinned = !verseHoverPinned;
-    this.setAttribute('aria-pressed', String(verseHoverPinned));
-    this.textContent = verseHoverPinned ? '📌 Pinned' : '📌 Hold';
-    if (verseHoverPinned) {
-      clearVerseHoverHideTimer();
-      var rect = verseHoverCard.getBoundingClientRect();
-      verseFloatingPosition = {left:rect.left,top:rect.top};
-      verseHoverCard.classList.add('verse-floating');
-      clampFloatingVerse();
-    } else {
-      verseFloatingPosition = null;
-      verseDrag = null;
-      verseHoverCard.classList.remove('verse-floating');
-      positionVerseHover(verseHoverAnchor);
-      scheduleVerseHoverHide();
-    }
-  });
-  function clampFloatingVerse(){
-    if(!verseFloatingPosition)return;
-    var maxX=Math.max(0,window.innerWidth-verseHoverCard.offsetWidth-8);
-    var maxY=Math.max(0,window.innerHeight-verseHoverCard.offsetHeight-8);
-    verseFloatingPosition.left=Math.min(maxX,Math.max(0,verseFloatingPosition.left));
-    verseFloatingPosition.top=Math.min(maxY,Math.max(0,verseFloatingPosition.top));
-    verseHoverCard.style.left=verseFloatingPosition.left+'px';
-    verseHoverCard.style.top=verseFloatingPosition.top+'px';
+  /* A pin creates an independent floating card; the temporary hover card
+     remains available for the next reference. Each card owns its version,
+     async request sequence, drag state, and close controls. */
+  function clampPinnedVerse(card, left, top) {
+    var maxX = Math.max(0, window.innerWidth - card.offsetWidth - 8);
+    var maxY = Math.max(0, window.innerHeight - card.offsetHeight - 8);
+    var pos = {left:Math.min(maxX,Math.max(0,left)),top:Math.min(maxY,Math.max(0,top))};
+    card.style.left = pos.left+'px'; card.style.top = pos.top+'px';
+    return pos;
   }
-  var verseDragHandle=verseHoverCard.querySelector('.verse-head');
-  verseDragHandle.title='Pin this card, then drag its header to move it';
-  verseDragHandle.addEventListener('pointerdown',function(e){
-    if(!verseHoverPinned||!verseFloatingPosition||e.button!==0||e.target.closest('button'))return;
-    verseDrag={id:e.pointerId,x:e.clientX,y:e.clientY,left:verseFloatingPosition.left,top:verseFloatingPosition.top};
-    verseDragHandle.setPointerCapture(e.pointerId);e.preventDefault();
+  function initialPinnedPosition(card, origin) {
+    var w=card.offsetWidth, h=card.offsetHeight;
+    var candidates=[
+      [origin.left,origin.top],
+      [window.innerWidth-w-12,origin.top],
+      [12,origin.top],
+      [window.innerWidth-w-12,12],
+      [12,12],
+      [window.innerWidth-w-12,window.innerHeight-h-12],
+      [12,window.innerHeight-h-12]
+    ];
+    pinnedVerseCards.forEach(function(item){
+      var r=item.card.getBoundingClientRect();
+      candidates.push([r.left-w-12,r.top],[r.right+12,r.top],[r.left,r.bottom+12],[r.left,r.top-h-12],[r.left+28,r.top+28]);
+    });
+    var best=null;
+    candidates.forEach(function(candidate){
+      var p=clampPinnedVerse(card,candidate[0],candidate[1]);
+      var overlap=pinnedVerseCards.reduce(function(sum,item){
+        var r=item.card.getBoundingClientRect();
+        return sum+Math.max(0,Math.min(p.left+w,r.right)-Math.max(p.left,r.left))*Math.max(0,Math.min(p.top+h,r.bottom)-Math.max(p.top,r.top));
+      },0);
+      var distance=Math.abs(p.left-origin.left)+Math.abs(p.top-origin.top);
+      if(!best||overlap<best.overlap||(overlap===best.overlap&&distance<best.distance))best={left:p.left,top:p.top,overlap:overlap,distance:distance};
+    });
+    return clampPinnedVerse(card,best.left,best.top);
+  }
+  function raisePinnedVerse(card) {
+    // Keep the temporary preview above all pins, even after repeated dragging.
+    if(pinnedVerseZ>=99998){
+      pinnedVerseCards.slice().sort(function(a,b){return Number(a.card.style.zIndex)-Number(b.card.style.zIndex);}).forEach(function(item,i){item.card.style.zIndex=String(99000+i);});
+      pinnedVerseZ=99000+pinnedVerseCards.length;
+    }
+    card.style.zIndex=String(++pinnedVerseZ);
+  }
+  function pinCurrentVerse() {
+    if(!verseHoverReference||verseHoverCard.style.display==='none')return;
+    var reference=verseHoverReference, version=verseHoverVersion;
+    var origin=verseHoverCard.getBoundingClientRect();
+    var card=verseHoverCard.cloneNode(true);
+    card.removeAttribute('id');
+    card.classList.add('verse-floating');
+    card.setAttribute('aria-label','Pinned Scripture: '+reference);
+    card.style.display='block';
+    var pin=card.querySelector('.verse-pin');
+    pin.textContent='📌 Unpin';pin.title='Remove this pinned card';
+    pin.setAttribute('aria-pressed','true');
+    document.body.appendChild(card);
+    var pos=initialPinnedPosition(card,origin);
+    var item={card:card,reference:reference,position:pos};
+    pinnedVerseCards.push(item);
+    raisePinnedVerse(card);
+    var closed=false, sequence=0, drag=null;
+    function close(){
+      if(closed)return;
+      closed=true;sequence++;
+      pinnedVerseCards=pinnedVerseCards.filter(function(entry){return entry!==item;});
+      card.remove();
+    }
+    item.close=close;
+    async function render(){
+      var ticket=++sequence, selected=version;
+      card.querySelector('.verse-title').textContent=reference+' ('+selected+')';
+      card.querySelectorAll('.verse-version-btn').forEach(function(button){
+        var active=button.textContent===selected;
+        button.classList.toggle('active',active);
+        button.setAttribute('aria-pressed',String(active));
+      });
+      var body=card.querySelector('.verse-text');
+      body.textContent='Loading '+selected+'...';
+      try{
+        var result=await fetchBibleVerseFromSharePoint(reference);
+        if(closed||ticket!==sequence)return;
+        body.textContent=formatBibleVerseTranslation(result,selected)||('No '+selected+' text is available for '+reference+' in Bible_VerseText_Wide.');
+      }catch(error){
+        if(closed||ticket!==sequence)return;
+        body.textContent='Verse unavailable: '+error.message;
+      }
+      if(!closed&&ticket===sequence)item.position=clampPinnedVerse(card,item.position.left,item.position.top);
+    }
+    card.querySelectorAll('.verse-version-btn').forEach(function(button){
+      button.addEventListener('click',function(){version=button.textContent;render();});
+    });
+    card.querySelector('.verse-ai-study').addEventListener('click',function(){hideVerseHover();openVerseWorkspace(reference);});
+    pin.addEventListener('click',close);
+    card.querySelector('.verse-close').addEventListener('click',close);
+    card.addEventListener('pointerdown',function(){raisePinnedVerse(card);});
+    card.addEventListener('focusin',function(){raisePinnedVerse(card);});
+    var handle=card.querySelector('.verse-head');
+    handle.title='Drag this pinned Scripture by its header';
+    handle.addEventListener('pointerdown',function(e){
+      if(e.button!==0||e.target.closest('button'))return;
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:item.position.left,top:item.position.top};
+      handle.setPointerCapture(e.pointerId);e.preventDefault();
+    });
+    handle.addEventListener('pointermove',function(e){
+      if(!drag||drag.id!==e.pointerId)return;
+      item.position=clampPinnedVerse(card,drag.left+e.clientX-drag.x,drag.top+e.clientY-drag.y);
+    });
+    ['pointerup','pointercancel','lostpointercapture'].forEach(function(type){
+      handle.addEventListener(type,function(e){if(drag&&drag.id===e.pointerId)drag=null;});
+    });
+    hideVerseHover();
+    render();
+  }
+  verseHoverCard.querySelector('.verse-pin').addEventListener('click',pinCurrentVerse);
+  window.addEventListener('resize',function(){
+    pinnedVerseCards.forEach(function(item){item.position=clampPinnedVerse(item.card,item.position.left,item.position.top);});
+    positionVerseHover(verseHoverAnchor);
   });
-  verseDragHandle.addEventListener('pointermove',function(e){
-    if(!verseDrag||verseDrag.id!==e.pointerId)return;
-    verseFloatingPosition={left:verseDrag.left+e.clientX-verseDrag.x,top:verseDrag.top+e.clientY-verseDrag.y};
-    clampFloatingVerse();
-  });
-  ['pointerup','pointercancel','lostpointercapture'].forEach(function(type){
-    verseDragHandle.addEventListener(type,function(e){if(verseDrag&&verseDrag.id===e.pointerId)verseDrag=null;});
-  });
-  window.addEventListener('resize',function(){if(verseHoverPinned)positionVerseHover(verseHoverAnchor);});
   verseHoverCard.addEventListener('pointerenter', clearVerseHoverHideTimer);
   verseHoverCard.addEventListener('pointerleave', scheduleVerseHoverHide);
   verseHoverCard.addEventListener('focusin', clearVerseHoverHideTimer);
@@ -1950,13 +2020,15 @@ var SITE_PATH = "/sites/Bible_App";
     }
   });
   document.addEventListener('keydown', function(event) {
-    if (event.key === 'Escape') hideVerseHover();
+    if (event.key !== 'Escape') return;
+    if(verseHoverCard.style.display==='block'){hideVerseHover();return;}
+    var focused=pinnedVerseCards.find(function(item){return item.card.contains(document.activeElement);});
+    if(focused)focused.close();
   });
   window.addEventListener('scroll', function(event) {
     // Scrolling the long Scripture text inside the card must not close it.
-    if (verseHoverCard.contains(event.target)) return;
-    if (verseHoverPinned) positionVerseHover(verseHoverAnchor);
-    else hideVerseHover();
+    if (verseHoverCard.contains(event.target) || pinnedVerseCards.some(function(item){return item.card.contains(event.target);})) return;
+    hideVerseHover();
   }, true);
   out.addEventListener('blur', function() {decorateScriptureReferences(out);});
 
@@ -1964,7 +2036,7 @@ var SITE_PATH = "/sites/Bible_App";
     if (bibleVersions.indexOf(version) === -1) return;
     verseDefaultVersion = version;
     store(verseDefaultVersionKey, version);
-    if (!verseHoverPinned) hideVerseHover();
+    hideVerseHover();
     renderRibbon();
   }
 
