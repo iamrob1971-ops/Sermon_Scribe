@@ -769,8 +769,8 @@ dialog.verse-workspace{width:min(1280px,96vw);max-height:92vh;padding:0;border:1
         <button class="btn sm" id="sidebarNewChatBtn" title="Start a new chat session" style="padding:2px 8px;font-size:11px">➕ New</button>
       </div>
       <div style="display:flex;align-items:center;gap:5px">
-        <button class="btn sm" type="button" id="chatCloudSyncBtn" title="Sync pinned Ask Notes chats with Devotional_Chats" style="padding:3px 6px;font-size:11px">↻ Sync</button>
-        <span id="chatCloudStatus" role="status" style="font-size:10px;color:var(--muted);overflow-wrap:anywhere">Favorites sync after Microsoft sign-in.</span>
+        <button class="btn sm" type="button" id="chatCloudSyncBtn" title="Sync Ask Notes and AI Verses history with Devotional_Chats" style="padding:3px 6px;font-size:11px">↻ Sync</button>
+        <span id="chatCloudStatus" role="status" style="font-size:10px;color:var(--muted);overflow-wrap:anywhere">History syncs after Microsoft sign-in.</span>
       </div>
       <div id="sessionList" style="display:grid;gap:6px"></div>
     </div>
@@ -1045,7 +1045,7 @@ var SITE_PATH = "/sites/Bible_App";
 /* =====================================================================
    SECTION 3 - APPLICATION LOGIC
    ===================================================================== */
-(function(){
+(async function(){
   var $ = function(id){return document.getElementById(id)};
   var recBtn=$('recBtn'), page=$('page'), scribe=$('scribe'), interimBox=$('interimBox'), out=$('out');
   var interim='', wantListening=false, recognition=null, lastResultAt=0, seconds=0, tick=null, wakeLock=null;
@@ -5594,12 +5594,99 @@ if (pipelineErrors.length) {
   var helpDlg = $('helpDlg');
 
 
-  /* Ask Notes favorites: local-first, one SharePoint item per thread.
-     Only pinned chats and explicit unpin/delete operations leave this device. */
+  /* Ask Notes and AI Verse history: local-first IndexedDB plus one SharePoint item per thread.
+     Favorites are a display preference. Cloud catalog excludes the full thread payload. */
   var CHAT_CLOUD_LIST = 'Devotional_Chats';
-  var CHAT_CLOUD_LIMIT = 60000;
-  var chatCloudTimer = null, chatCloudRunning = false, chatCloudAgain = false;
-  var chatCloudStatus = 'Favorites stored locally until Microsoft sign-in.';
+  var VERSE_HISTORY_KEY='sermonScribe_verse_studies_v1';
+  var verseStudyHistory=[], verseWorkspaceDialog=null, verseWorkspaceBusy=false;
+  var askHistoryLimit=20,verseHistoryLimit=20,historyDb=null,historyWrites=Promise.resolve(),historySaved={ask:new Map(),verse:new Map()};
+  var activeVerseHistoryId='',chatCatalogRoot='',chatCatalogOwner='';
+  var chatCloudTimer = null, chatCloudRunning = false, chatCloudAgain = false, chatHydrating=0;
+  var chatCloudStatus = 'History kept locally until Microsoft sign-in.';
+
+  function historyRows(kind){return kind==='verse'?verseStudyHistory:chatSessions;}
+  function historyAssign(kind,rows){if(kind==='verse')verseStudyHistory=rows;else chatSessions=rows;}
+  function historyLegacy(key){try{var a=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(a)?a:[];}catch(e){return [];}}
+  function historyTx(mode,fn){
+    return new Promise(function(resolve,reject){
+      var tx=historyDb.transaction('threads',mode),store=tx.objectStore('threads'),result;
+      tx.oncomplete=function(){resolve(result&&result.result);};tx.onerror=tx.onabort=function(){reject(tx.error||Error('IndexedDB transaction failed'));};
+      try{result=fn(store);}catch(e){tx.abort();reject(e);}
+    });
+  }
+  async function historyInit(){
+    var oldAsk=historyLegacy(CHAT_SESSIONS_KEY),oldVerse=historyLegacy(VERSE_HISTORY_KEY);
+    chatSessions=oldAsk;verseStudyHistory=oldVerse;oldVerse.forEach(function(s){s._kind='verse';if(!s.createdAt)s.createdAt=s.updatedAt||Date.now();});
+    try{
+      historyDb=await new Promise(function(resolve,reject){
+        var req=indexedDB.open('ScribeChatHistory',1);req.onupgradeneeded=function(){req.result.createObjectStore('threads',{keyPath:'key'});};req.onsuccess=function(){resolve(req.result);};req.onerror=function(){reject(req.error);};req.onblocked=function(){reject(Error('History database blocked'));};
+      });
+      var stored=await historyTx('readonly',function(s){return s.getAll();});
+      var migrated=stored.some(function(r){return r.key==='migration-v2';});
+      for(var kind of ['ask','verse']){
+        var rows=stored.filter(function(r){return r.kind===kind;}).map(function(r){return r.value;});
+        rows.forEach(function(s){historySaved[kind].set(s.id,JSON.stringify(s));});
+        if(!migrated){for(var old of historyRows(kind))if(!rows.some(function(s){return s.id===old.id;}))rows.push(old);}
+        if(kind==='verse')rows.forEach(function(s){s._kind='verse';if(!s.createdAt)s.createdAt=s.updatedAt||Date.now();});
+        historyAssign(kind,rows);
+      }
+      // Remove the legacy copies only after durable migration, so deleted chats do not remain in the old cache.
+      if(!await historyPersist('ask')||!await historyPersist('verse'))throw Error('Local history migration write failed');
+      await historyTx('readwrite',function(s){s.put({key:'migration-v2'});});
+      try{localStorage.removeItem(CHAT_SESSIONS_KEY);localStorage.removeItem(VERSE_HISTORY_KEY);}catch(e){}
+    }catch(e){logSync('Chat storage fallback: '+e.message);historyDb=null;toast('Large local history storage unavailable; SharePoint sync still works.');}
+  }
+  function historyPersist(kind){
+    if(!historyDb){
+      try{localStorage.setItem(kind==='verse'?VERSE_HISTORY_KEY:CHAT_SESSIONS_KEY,JSON.stringify(historyRows(kind)));return Promise.resolve(true);}
+      catch(e){toast('Browser storage full. Keep Scribe open until SharePoint sync completes.');return Promise.resolve(false);}
+    }
+    // Snapshot immediately; serialize writes to avoid a slower transaction replacing newer edits.
+    var next=new Map(historyRows(kind).map(function(s){return [s.id,JSON.stringify(s)];}));
+    historyWrites=historyWrites.catch(function(){}).then(async function(){
+      var previous=historySaved[kind];
+      await historyTx('readwrite',function(store){
+        for(var [id,json] of next)if(previous.get(id)!==json)store.put({key:kind+':'+id,kind:kind,value:JSON.parse(json)});
+        for(var id of previous.keys())if(!next.has(id))store.delete(kind+':'+id);
+      });
+      historySaved[kind]=next;return true;
+    }).catch(function(e){logSync('Chat history local write: '+e.message);toast('Could not save history locally. Keep Scribe open until sync completes.');return false;});
+    return historyWrites;
+  }
+  function chatHasContent(s,kind){return !!(s._cloud||s._deleted||s.pinned||(s.messages||[]).length||(kind==='verse'&&(s.dirty||Object.values(s.draft||{}).some(Boolean)||s.question||s.targetId)));}
+  function chatKind(s){return s._kind==='verse'?'verse':'ask';}
+  function chatTime(s){return Number(s.updatedAt)||Number(s.createdAt)||0;}
+  function chatThreadId(kind,owner,id){return (kind==='verse'?'verse:':'ask:')+owner+':'+id;}
+  function chatSafeImage(src){return typeof src==='string'&&/^data:image\/(?:png|jpe?g|webp|gif|bmp);base64,[a-z0-9+/=\s]+$/i.test(src);}
+  function chatSafeHtml(raw){
+    var t=document.createElement('template');t.innerHTML=String(raw||'');
+    var allowed=new Set(['P','DIV','H1','H2','H3','H4','H5','H6','UL','OL','LI','STRONG','EM','B','I','BR','HR','BLOCKQUOTE','TABLE','THEAD','TBODY','TR','TD','TH','PRE','CODE','SPAN','IMG']);
+    for(var n of Array.from(t.content.querySelectorAll('*'))){
+      if(!allowed.has(n.tagName)){if(['SCRIPT','STYLE','IFRAME','OBJECT','EMBED','SVG','MATH','TEMPLATE'].includes(n.tagName))n.remove();else n.replaceWith(...n.childNodes);continue;}
+      var src=n.tagName==='IMG'?n.getAttribute('src'):null;
+      Array.from(n.attributes).forEach(function(a){n.removeAttribute(a.name);});
+      if(n.tagName==='IMG'){if(chatSafeImage(src)){n.setAttribute('src',src);n.setAttribute('alt','Chat image');}else n.remove();}
+    }
+    return t.innerHTML;
+  }
+  function historyMessages(s){
+    return (s.messages||[]).map(function(m,i){
+      if(!m.id)m.id=s.id+'_m_'+i+'_'+(m.createdAt||m.at||s.createdAt||0);
+      var html=!!m.isPreRenderedHtml||/^\s*</.test(String(m.a||''));
+      var imgs=(m.imgs||(m.img?[m.img]:[])).filter(chatSafeImage);
+      var turn={id:m.id,q:String(m.q||''),a:html?chatSafeHtml(m.a):String(m.a||''),isPreRenderedHtml:html,
+        createdAt:Number(m.createdAt||m.at)||Number(s.createdAt)||0,imageCount:Math.max(Number(m.imageCount)||0,imgs.length),omittedInlineImages:Number(m.omittedInlineImages)||0};
+      if(imgs.length)turn.imgs=imgs;
+      return turn;
+    });
+  }
+  function verseCloudSnapshot(s){
+    return {version:1,id:s.id,title:String(s.title||s.ref||'Scripture study'),mode:s.options&&s.options.studyScope==='chapter'?'chapter':'verse',
+      targetList:'Resources',targetRowId:String(s.targetId||''),scriptureRef:String(s.ref||''),createdAt:Number(s.createdAt)||Number(s.updatedAt)||0,
+      pinned:!!s.pinned,deleted:!!s._deleted,messages:historyMessages(s),study:{options:s.options||{},presetId:s.presetId||'',draft:s.draft||{},baseline:s.baseline||{},
+      dirty:!!s.dirty,question:s.question||'',selectedText:s.selectedText||''}};
+  }
+  function historySnapshot(s){return chatKind(s)==='verse'?verseCloudSnapshot(s):chatCloudSnapshot(s);}
   function chatCloudAccount(){
     var a = msalApp.getAllAccounts();
     return a.find(function(x){return x.username && x.username.toLowerCase().includes('rmr');}) || a[0];
@@ -5615,21 +5702,9 @@ if (pipelineErrors.length) {
   }
   function chatTargetList(s){return s.targetList || (s.mode === 'sermon' ? 'Devotional_Topics' : 'Resources');}
   function chatCloudSnapshot(s){
-    var turns = (s.messages || []).map(function(m,i){
-      if(!m.id) m.id=s.id+'_m_'+i+'_'+(m.createdAt || s.createdAt || 0);
-      var html=!!m.isPreRenderedHtml || /^\s*</.test(String(m.a || ''));
-      var answer=String(m.a || '');
-      // No inline binary images are uploaded to the plain-text SharePoint field.
-      var inlineImages=html ? (answer.match(/<img\b/gi)||[]).length : 0;
-      if(html) answer=studyHtml(answer.replace(/<img\b[^>]*>/gi,''));
-      return {id:m.id,q:String(m.q||''),a:answer,isPreRenderedHtml:html,
-        createdAt:Number(m.createdAt)||Number(s.createdAt)||0,
-        imageCount:Math.max(Number(m.imageCount)||0,(m.imgs || (m.img?[m.img]:[])).length)+0,
-        omittedInlineImages:Math.max(Number(m.omittedInlineImages)||0,inlineImages)};
-    });
     return {version:1,id:s.id,title:String(s.title||'Untitled Chat'),mode:s.mode==='sermon'?'sermon':'devotional',
       targetList:chatTargetList(s),targetRowId:String(s.targetRowId||''),scriptureRef:String(s.scriptureRef||''),
-      createdAt:Number(s.createdAt)||0,pinned:!!s.pinned,deleted:!!s._deleted,messages:turns};
+      createdAt:Number(s.createdAt)||0,pinned:!!s.pinned,deleted:!!s._deleted,messages:historyMessages(s)};
   }
   function chatSame(a,b){return JSON.stringify(a)===JSON.stringify(b);}
   function chatMerge(base,local,remote){
@@ -5639,7 +5714,7 @@ if (pipelineErrors.length) {
     if(chatSame(base,remote))return local;
     if(local.deleted || remote.deleted)return null;
     var merged=Object.assign({},base);
-    var keys=['title','mode','targetList','targetRowId','scriptureRef','pinned'];
+    var keys=['title','mode','targetList','targetRowId','scriptureRef','pinned','study'];
     for(var k of keys){
       if(!chatSame(local[k],remote[k]) && !chatSame(local[k],base[k]) && !chatSame(remote[k],base[k]))return null;
       merged[k]=chatSame(local[k],base[k])?remote[k]:local[k];
@@ -5667,40 +5742,33 @@ if (pipelineErrors.length) {
   function chatCloudApply(s,p){
     var existing=new Map((s.messages||[]).map(function(m){return [m.id,m];}));
     var turns=p.messages.map(function(m){
-      var old=existing.get(m.id);
-      var result=Object.assign({},m);
-      if(result.isPreRenderedHtml)result.a=studyHtml(result.a);
-      if(old){
-        if(old.imgs)result.imgs=old.imgs;
-        if(old.img)result.img=old.img;
-        // Preserve local inline image markup if only its sanitized cloud text was synced.
-        if(m.omittedInlineImages && old.a && studyHtml(old.a.replace(/<img\b[^>]*>/gi,''))===m.a)result.a=old.a;
-      }
+      var old=existing.get(m.id),result=Object.assign({},m);
+      if(result.isPreRenderedHtml)result.a=chatSafeHtml(result.a);
+      if(result.imgs)result.imgs=result.imgs.filter(chatSafeImage);
+      if(old&&!result.imgs&&m.imageCount){if(old.imgs)result.imgs=old.imgs;if(old.img)result.img=old.img;}
       return result;
     });
     Object.assign(s,{id:p.id,title:p.title,mode:p.mode,targetList:p.targetList,targetRowId:p.targetRowId,
-      scriptureRef:p.scriptureRef,createdAt:p.createdAt,pinned:p.pinned,_deleted:p.deleted,messages:turns});
+      scriptureRef:p.scriptureRef,createdAt:p.createdAt,pinned:p.pinned,_deleted:p.deleted,messages:turns,_stub:false});
+    if(p.study){Object.assign(s,{options:p.study.options,presetId:p.study.presetId,draft:p.study.draft||{},baseline:p.study.baseline||{},dirty:!!p.study.dirty,question:p.study.question||'',selectedText:p.study.selectedText||'',_kind:'verse',ref:p.scriptureRef,targetId:p.targetRowId});}
   }
   function chatCloudDirty(s){
-    var b=s._cloud && s._cloud.base;
+    var b=s._cloud&&s._cloud.base;
+    if(s._stub)return !!(s._deleted||s._metaDirty);
     if(s._deleted)return true;
-    if(!b)return !!s.pinned;
-    if(!s.pinned && !b.pinned)return false; // archived history stays local after unpin.
-    return !chatSame(chatCloudSnapshot(s),b);
+    if(!b)return chatHasContent(s,chatKind(s));
+    return !chatSame(historySnapshot(s),b);
   }
   function chatCloudLabel(s){
-    if(s._cloud && s._cloud.error)return s._cloud.error;
+    if(s._cloud&&s._cloud.error)return s._cloud.error;
     if(chatCloudDirty(s))return 'Sync pending';
-    if(s._cloud && s._cloud.base && s.pinned){
-      return s.messages.some(function(m){return m.imageCount||m.omittedInlineImages||(m.imgs||[]).length||m.img;}) ?
-        'Text synced · images local' : 'Synced to SharePoint';
-    }
-    return s.pinned?'Local favorite':'Local history';
+    return s._cloud?'Synced to SharePoint':'Local draft';
   }
   function chatCloudSetStatus(str){
     chatCloudStatus=str;
     var el=$('chatCloudStatus');
     if(el){el.textContent=str;el.title=str;}
+    var vs=verseWorkspaceDialog&&verseWorkspaceDialog.querySelector('[data-vs-sync-status]');if(vs){vs.textContent=str;vs.title=str;}
   }
   function chatCloudSchedule(delay){
     if(chatCloudRunning){chatCloudAgain=true;return;}
@@ -5715,133 +5783,198 @@ if (pipelineErrors.length) {
     return d;
   }
   function chatCloudFields(p,owner,threadId){
-    var json=JSON.stringify(p);
-    if(json.length>CHAT_CLOUD_LIMIT)throw new Error('Too large for SharePoint (60K text limit); local copy kept.');
+    var json=p.deleted?'':JSON.stringify(p);
+
     if(p.targetRowId && !/^[1-9][0-9]*$/.test(p.targetRowId))throw new Error('Invalid target row ID; local copy kept.');
     if(p.title.length>255 || p.scriptureRef.length>255)throw new Error('Title or Scripture reference exceeds 255 characters.');
     var last=p.messages.reduce(function(t,m){return Math.max(t,m.createdAt||0);},0);
-    return {Title:p.title,ThreadId:threadId,OwnerId:owner,ChatType:'AskNotes',Mode:p.mode,TargetList:p.targetList,
+    return {Title:p.title,ThreadId:threadId,OwnerId:owner,ChatType:p.study?'AIVerse':'AskNotes',Mode:p.mode,TargetList:p.targetList,
       TargetRowId:p.targetRowId?Number(p.targetRowId):null,ScriptureRef:p.scriptureRef,Thread_JSON:json,
-      Pinned:p.pinned,IsDeleted:p.deleted,MessageCount:p.messages.length,
-      LastMessageAt:last?new Date(last).toISOString():null,ChatUpdatedAt:new Date().toISOString()};
+      Pinned:p.pinned,IsDeleted:p.deleted,MessageCount:p.deleted?0:p.messages.length,
+      LastMessageAt:!p.deleted&&last?new Date(last).toISOString():null,ChatUpdatedAt:new Date().toISOString()};
   }
   function chatCloudRead(item){
     var f=item.fields||{},p=JSON.parse(f.Thread_JSON||'null');
     if(!p || p.version!==1 || typeof p.id!=='string'||!Array.isArray(p.messages))throw new Error('Invalid saved chat JSON');
     if(!p.messages.every(function(m){return typeof m.id==='string'&&typeof m.q==='string'&&typeof m.a==='string';}) || !['Resources','Devotional_Topics','Bible_Books'].includes(p.targetList))throw new Error('Invalid saved chat messages or target');
-    p.pinned=!!f.Pinned;p.deleted=!!f.IsDeleted;
+    p.pinned=!!f.Pinned;p.deleted=!!f.IsDeleted;if(typeof f.Title==='string')p.title=f.Title;
+    if(f.ChatType==='AIVerse'&&(!p.study||!p.study.options))throw new Error('Invalid verse history');
     return p;
+  }
+
+  function catalogKind(item){return item.fields.ChatType==='AIVerse'?'verse':'ask';}
+  function catalogEtag(item){return String(item&&(item.eTag||item['@odata.etag'])||'');}
+  function catalogStamp(item){var raw=item.fields.ChatUpdatedAt||item.lastModifiedDateTime||'';var ms=Date.parse(raw);return Number.isFinite(ms)?new Date(ms).toISOString():String(raw||item.eTag||'');}
+  function catalogId(item,owner){var prefix=(catalogKind(item)==='verse'?'verse:':'ask:')+owner+':';return item.fields.ThreadId.startsWith(prefix)?item.fields.ThreadId.slice(prefix.length):'';}
+  function catalogStub(item,owner){
+    var f=item.fields,kind=catalogKind(item),id=catalogId(item,owner);
+    var s={id:id,title:String(f.Title||'Untitled Chat'),mode:String(f.Mode||'devotional'),targetList:f.TargetList||'Resources',
+      targetRowId:String(f.TargetRowId||''),scriptureRef:String(f.ScriptureRef||''),createdAt:Date.parse(f.LastMessageAt||f.ChatUpdatedAt)||0,
+      updatedAt:Date.parse(f.ChatUpdatedAt)||0,pinned:!!f.Pinned,messages:[],_stub:true,_count:Number(f.MessageCount)||0,_kind:kind,
+      _cloud:{owner:owner,threadId:f.ThreadId,itemId:String(item.id),stamp:catalogStamp(item),etag:catalogEtag(item),base:null,error:''}};
+    if(kind==='verse'){s.ref=s.scriptureRef;s.targetId=s.targetRowId;}
+    return s;
+  }
+  function historyReplace(kind,s,next){
+    var rows=historyRows(kind),i=rows.indexOf(s);
+    if(i>=0){if(next)rows.splice(i,1,next);else rows.splice(i,1);}
+    else if(next)rows.push(next);
+  }
+  async function cloudFull(root,item,token,owner){
+    var full=await chatCloudRequest(root+'/'+item.id+'?$expand=fields',token);
+    if(!full.fields||full.fields.OwnerId!==owner||full.fields.ThreadId!==item.fields.ThreadId)throw Error('Chat ownership changed; no overwrite attempted.');
+    return full;
+  }
+  async function ensureChatLoaded(s){
+    if(!s)return null;
+    if(chatCloudRunning){for(var i=0;i<100&&chatCloudRunning;i++)await new Promise(function(r){setTimeout(r,100);});if(chatCloudRunning){toast('Sync still running; try opening this chat shortly.');return null;}s=historyRows(chatKind(s)).find(function(x){return x.id===s.id;});if(!s)return null;}
+    if(!s._stub)return s;
+    if(s._deleted)return null;
+    if(s._metaDirty){await syncChatCloud(true);s=historyRows(chatKind(s)).find(function(x){return x.id===s.id;});if(!s||s._metaDirty)return null;if(!s._stub)return s;}
+    chatHydrating++;
+    try{
+      var token=await getMsalToken(),owner=chatCloudOwner(chatCloudAccount());
+      if(!s._cloud||s._cloud.owner!==owner)throw Error('Sign in to the original Microsoft account.');
+      var site=await resolveSiteId(token),list=await getListId(token,site,CHAT_CLOUD_LIST);
+      var root='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/'+list+'/items';
+      var item=await cloudFull(root,{id:s._cloud.itemId,fields:{ThreadId:s._cloud.threadId}},token,owner);
+      if(item.fields.IsDeleted){historyReplace(chatKind(s),s,null);await historyPersist(chatKind(s));toast('This chat was deleted on another device.');return null;}
+      var p=chatCloudRead(item);
+      chatCloudApply(s,p);s._cloud.base=p;s._cloud.stamp=catalogStamp(item);s._cloud.etag=catalogEtag(item);s._cloud.error='';s.updatedAt=Date.parse(item.fields.ChatUpdatedAt)||Date.now();
+      await historyPersist(chatKind(s));return s;
+    }catch(e){toast('Could not load chat: '+e.message);return null;}finally{chatHydrating--;}
   }
   async function syncChatCloud(interactive){
     if(chatCloudRunning){chatCloudAgain=true;return;}
-    // Never replace a conversation while the AI is streaming or an answer/title is being edited.
-    if($('askBtn').disabled || (document.activeElement && (document.activeElement.isContentEditable ||
-      ['chatSessionTitle','chatTargetRowId'].includes(document.activeElement.id)))){
+    if(chatHydrating||$('askBtn').disabled||verseWorkspaceBusy||(document.activeElement&&(document.activeElement.isContentEditable||['chatSessionTitle','chatTargetRowId','csQuestion'].includes(document.activeElement.id)))){
       if(interactive)chatCloudSetStatus('Finish editing first; sync will retry.');
       chatCloudSchedule(3000);return;
     }
     var account=chatCloudAccount();
-    if(!account && !interactive){chatCloudSetStatus('Sign in to Microsoft to sync favorites.');return;}
-    if(navigator.onLine===false){chatCloudSetStatus('Offline · favorites kept on this device.');return;}
+    if(!account&&!interactive){chatCloudSetStatus('Sign in to Microsoft to sync history.');return;}
+    if(navigator.onLine===false){chatCloudSetStatus('Offline · changes queued on this device.');return;}
     chatCloudRunning=true;chatCloudAgain=false;
     var button=$('chatCloudSyncBtn');if(button)button.disabled=true;
-    chatCloudSetStatus('Syncing favorites…');
-    var activeBefore=getActiveSession(),activeChanged=false;
-    var failures=[];
+    chatCloudSetStatus('Syncing chat history…');
+    var activeBefore=getActiveSession(),activeChanged=false,failures=[];
     try{
       var token;
       if(interactive){token=await getMsalToken();account=chatCloudAccount();}
       else token=(await msalApp.acquireTokenSilent({scopes:GRAPH_SCOPES,account:account})).accessToken;
-      var owner=chatCloudOwner(account);
-      if(!owner)throw new Error('Microsoft account unavailable.');
+      var owner=chatCloudOwner(account);if(!owner)throw Error('Microsoft account unavailable.');
       var site=await resolveSiteId(token),list=await getListId(token,site,CHAT_CLOUD_LIST);
       var root='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/'+list+'/items';
-      var url=root+'?expand=fields&$top=200&$filter='+encodeURIComponent("fields/OwnerId eq '"+owner.replace(/'/g,"''")+"'");
+      chatCatalogRoot=root;chatCatalogOwner=owner;
+      var select='Title,ThreadId,OwnerId,ChatType,Mode,TargetList,TargetRowId,ScriptureRef,Pinned,IsDeleted,MessageCount,LastMessageAt,ChatUpdatedAt';
+      var url=root+'?$expand=fields($select='+select+')&$top=200&$filter='+encodeURIComponent("fields/OwnerId eq '"+owner.replace(/'/g,"''")+"'");
       var records=new Map();
       do{
         var data=await chatCloudRequest(url,token);
-        (data.value||[]).forEach(function(item){
-          var f=item.fields||{};
-          if(f.OwnerId===owner && f.ChatType==='AskNotes' && f.ThreadId)records.set(f.ThreadId,item);
-        });
+        (data.value||[]).forEach(function(item){var f=item.fields||{};if(f.OwnerId===owner&&['AskNotes','AIVerse'].includes(f.ChatType)&&f.ThreadId&&catalogId(item,owner))records.set(f.ThreadId,item);});
         url=data['@odata.nextLink'];
       }while(url);
-      if(chatCloudOwner(chatCloudAccount())!==owner)throw new Error('Microsoft account changed; sync stopped.');
-      // Existing pins are migrated automatically, using their existing local IDs.
-      var locals=chatSessions.slice();
-      for(var s of locals){
-        if(s._cloud && s._cloud.owner && s._cloud.owner!==owner)continue;
-        if(!s.pinned && !s._cloud && !s._deleted)continue;
-        if(!s._cloud)s._cloud={owner:owner,threadId:'ask:'+owner+':'+s.id,base:null};
-        var meta=s._cloud;
-        meta.owner=owner;meta.threadId=meta.threadId||('ask:'+owner+':'+s.id);
-        var item=records.get(meta.threadId);
-        records.delete(meta.threadId);
-        if(!item && !meta.base && !s.pinned && !s._deleted){delete s._cloud;continue;}
-        try{
-          var local=chatCloudSnapshot(s),base=meta.base,remote=item?chatCloudRead(item):null;
-          meta.error='';
-          if(!remote && base)throw new Error('Cloud record missing; local copy kept. Re-pin a new copy if needed.');
-          if(!remote && s._deleted){chatSessions=chatSessions.filter(function(x){return x!==s;});continue;}
-          var desired=local;
-          if(remote){
-            // Ordinary edits to an unpinned archived thread are not uploaded.
-            if(!local.pinned && !local.deleted && base && !base.pinned){
-              if(!remote.pinned && !remote.deleted){meta.base=remote;continue;}
-              if(!chatSame(local,base))throw new Error('Conflict: local archive differs from remote favorite. Keep a new local copy.');
+      if(chatCloudOwner(chatCloudAccount())!==owner)throw Error('Microsoft account changed; sync stopped.');
+      for(var kind of ['ask','verse']){
+        var locals=historyRows(kind).slice();
+        for(var s of locals){
+          if(s._cloud&&s._cloud.owner&&s._cloud.owner!==owner)continue;
+          if(!chatHasContent(s,kind))continue;
+          if(kind==='verse'){s._kind='verse';if(!s.createdAt)s.createdAt=s.updatedAt||Date.now();}
+          if(!s._cloud)s._cloud={owner:owner,threadId:chatThreadId(kind,owner,s.id),base:null};
+          var meta=s._cloud;meta.owner=owner;meta.threadId=meta.threadId||chatThreadId(kind,owner,s.id);
+          var item=records.get(meta.threadId);records.delete(meta.threadId);
+          var isActive=kind==='ask'?s===activeBefore:!!(verseWorkspaceDialog&&s.id===activeVerseHistoryId);
+          try{
+            meta.error='';
+            if(!item&&(meta.base||meta.itemId))throw Error('Cloud row missing; local copy kept. Use Copy to preserve it as a new thread.');
+            if(!item&&s._deleted){historyReplace(kind,s,null);continue;}
+            if(s._stub){
+              if(!item)throw Error('Cloud row missing.');
+              if(item.fields.IsDeleted){historyReplace(kind,s,null);continue;}
+              if(s._metaDirty||s._deleted){
+                var etag=item.eTag||item['@odata.etag'];if(!etag){var current=await cloudFull(root,item,token,owner);etag=current.eTag||current['@odata.etag'];}if(!etag)throw Error('SharePoint version unavailable.');
+                var patch={ChatUpdatedAt:new Date().toISOString()};
+                if(s._metaDirty&&s._metaDirty.pinned)patch.Pinned=!!s.pinned;
+                if(s._metaDirty&&s._metaDirty.title)patch.Title=s.title;
+                if(s._deleted){patch.IsDeleted=true;patch.Pinned=false;patch.Thread_JSON='';patch.MessageCount=0;patch.LastMessageAt=null;}
+                await historyPersist(kind);
+                await chatCloudRequest(root+'/'+item.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(patch)});
+                if(s._deleted){historyReplace(kind,s,null);continue;}
+                Object.assign(item.fields,patch);delete s._metaDirty;
+              }
+              historyReplace(kind,s,catalogStub(item,owner));continue;
             }
-            desired=chatMerge(base,local,remote);
-            if(!desired)throw new Error('Conflict: both devices changed this chat. Both copies retained; use New copy to recover.');
-          }
-          if(!item || !chatSame(desired,remote)){
-            // Persist pending ownership and thread identity before the network write.
-            sessionsSave(true);
-            var fields=chatCloudFields(desired,owner,meta.threadId);
+            var local=historySnapshot(s),base=meta.base,dirty=chatCloudDirty(s);
+            var unchanged=item&&meta.etag&&meta.etag===catalogEtag(item);
+            if(item&&!dirty&&unchanged){meta.itemId=String(item.id);continue;}
+            if(item&&item.fields.IsDeleted){
+              if(s._deleted||!dirty){if(kind==='verse'&&isActive&&!s._deleted){meta.error='Deleted on another device · close study';continue;}historyReplace(kind,s,null);activeChanged=activeChanged||(kind==='ask'&&isActive);continue;}
+              throw Error('Conflict: deleted on another device. Copy to keep the local version.');
+            }
+            if(item&&!dirty&&!isActive&&meta.etag){historyReplace(kind,s,catalogStub(item,owner));continue;}
+            if(item&&!dirty&&isActive&&kind==='verse'&&meta.etag){meta.error='Updated on another device · reopen study';continue;}
+            var remote=null,full=null,desired=local;
             if(item){
-              var etag=item.eTag||item['@odata.etag'];
-              if(!etag)throw new Error('SharePoint version missing; no overwrite attempted.');
-              await chatCloudRequest(root+'/'+item.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(fields)});
-            }else{
-              await chatCloudRequest(root,token,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fields:fields})});
+              if(unchanged&&base){remote=base;full=item;}
+              else {full=await cloudFull(root,item,token,owner);remote=chatCloudRead(full);}
+              if(kind==='verse'&&isActive&&!unchanged&&!chatSame(base,remote)&&!chatSame(local,remote)&&!local.deleted){
+                meta.error='Cloud changed · close study to merge or resolve';failures.push(s.title+': '+meta.error);continue;
+              }
+              if(local.deleted&&!remote.deleted)desired=Object.assign({},remote,{deleted:true,pinned:false});
+              else if(remote.deleted&&!local.deleted){
+                if(dirty&&!chatSame(local,base))throw Error('Conflict: deleted on another device. Copy to keep the local version.');
+                desired=remote;
+              }else{
+                desired=chatMerge(base,local,remote);
+                if(!desired)throw Error('Conflict: different versions retained. Copy local version to a new chat.');
+              }
             }
+            var stamp=item?catalogStamp(full||item):'',versionTag=item?catalogEtag(full||item):'',itemId=item?String(item.id):'';
+            if(!item||!chatSame(desired,remote)){
+              await historyPersist(kind);
+              var fields=chatCloudFields(desired,owner,meta.threadId);
+              if(item){
+                var etag=(full||item).eTag||(full||item)['@odata.etag'];
+                if(!etag){var current=await cloudFull(root,item,token,owner);if(!chatSame(chatCloudRead(current),remote))throw Error('Cloud changed; retry sync.');etag=current.eTag||current['@odata.etag'];}
+                if(!etag)throw Error('SharePoint version missing; no overwrite attempted.');
+                var written=await chatCloudRequest(root+'/'+item.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(fields)});
+                versionTag=catalogEtag(written);
+              }else{
+                var created=await chatCloudRequest(root,token,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fields:fields})});
+                itemId=String(created.id||'');versionTag=catalogEtag(created);
+              }
+              stamp=fields.ChatUpdatedAt;
+            }
+            meta.base=desired;meta.stamp=stamp;meta.etag=versionTag;meta.itemId=itemId;meta.error='';
+            if(chatSame(historySnapshot(s),local)){
+              if(desired.deleted){historyReplace(kind,s,null);activeChanged=activeChanged||(kind==='ask'&&isActive);}
+              else if(!chatSame(local,desired)){chatCloudApply(s,desired);activeChanged=activeChanged||(kind==='ask'&&isActive);}
+              s.updatedAt=Date.parse(stamp)||s.updatedAt||Date.now();
+            }else chatCloudAgain=true;
+          }catch(e){
+            meta.error=e.status===412||e.status===409?'Cloud changed; retry sync. Local copy kept.':e.message;
+            failures.push(s.title+': '+meta.error);
           }
-          meta.base=desired;
-          // Do not discard a change made while a network request was in flight.
-          if(chatSame(chatCloudSnapshot(s),local)){
-            if(desired.deleted){chatSessions=chatSessions.filter(function(x){return x!==s;});activeChanged=activeChanged||s===activeBefore;}
-            else if(!chatSame(local,desired)){chatCloudApply(s,desired);activeChanged=activeChanged||s===activeBefore;}
-          }else chatCloudAgain=true;
-        }catch(e){
-          meta.error=(e.status===412||e.status===409)?'Cloud changed; retry sync. Local copy kept.':e.message;
-          failures.push(s.title+': '+meta.error);
         }
       }
-      // Import only active favorites. Archived and deleted records never reappear as pins.
       for(var item of records.values()){
-        try{
-          var p=chatCloudRead(item);
-          if(!p.pinned || p.deleted)continue;
-          if(chatSessions.some(function(x){return x.id===p.id;}))throw new Error('Local thread ID collision; local copy kept.');
-          var s={messages:[],_cloud:{owner:owner,threadId:item.fields.ThreadId,base:p,error:''}};
-          chatCloudApply(s,p);chatSessions.unshift(s);
-        }catch(e){failures.push(e.message);}
+        if(item.fields.IsDeleted)continue;
+        var kind=catalogKind(item),stub=catalogStub(item,owner);
+        if(!historyRows(kind).some(function(s){return s.id===stub.id;}))historyRows(kind).push(stub);
       }
-      sessionsSave(true);
-      if(!getActiveSession()){createNewSession('New Chat');activeChanged=true;}
+      await historyPersist('ask');await historyPersist('verse');
+      if(!getActiveSession())createNewSession('New Chat');
       if(getActiveSession()!==activeBefore)activeChanged=true;
-      if(helpDlg.open && !$('panelAsk').hidden){
+      if(helpDlg.open&&!$('panelAsk').hidden){
         renderSidebarSessions();
-        if(activeChanged && !$('askBtn').disabled && !(document.activeElement&&document.activeElement.isContentEditable)){
-          syncActiveSessionHeader();askRender();
-        }
+        if(activeChanged&&!$('askBtn').disabled&&!(document.activeElement&&document.activeElement.isContentEditable)){syncActiveSessionHeader();askRender();}
       }
-      var synced=chatSessions.filter(function(s){return chatVisible(s)&&s.pinned&&s._cloud&&s._cloud.base&&!chatCloudDirty(s);}).length;
-      chatCloudSetStatus(failures.length?failures.length+' sync issue(s) · see chat status.':synced+' favorite(s) synced · '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
+      if(verseWorkspaceDialog)renderVerseHistory(verseWorkspaceDialog,activeVerseHistoryId);
+      var count=chatSessions.concat(verseStudyHistory).filter(function(s){return chatVisible(s)&&!s._deleted&&s._cloud&&!chatCloudDirty(s);}).length;
+      chatCloudSetStatus(failures.length?failures.length+' sync issue(s) · see chat status.':count+' chats/studies synced · '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
       if(failures.length){logSync('Chat sync: '+failures.join(' | '));if(interactive)toast(failures[0]);}
     }catch(e){
-      sessionsSave(true);
-      chatCloudSetStatus('Sync paused · '+e.message);
-      logSync('Chat sync: '+e.message);
+      await historyPersist('ask');await historyPersist('verse');chatCloudSetStatus('Sync paused · '+e.message);logSync('Chat sync: '+e.message);
       if(interactive)toast('Chat sync failed; local history kept.');
     }finally{
       chatCloudRunning=false;if(button)button.disabled=false;
@@ -5851,6 +5984,7 @@ if (pipelineErrors.length) {
   $('chatCloudSyncBtn').addEventListener('click',function(){syncChatCloud(true);});
   window.addEventListener('online',function(){chatCloudSchedule(200);});
   window.addEventListener('focus',function(){chatCloudSchedule(800);});
+  setInterval(function(){if(!document.hidden&&navigator.onLine!==false&&chatCloudAccount()&&(helpDlg.open||verseWorkspaceDialog||chatSessions.concat(verseStudyHistory).some(chatCloudDirty)))chatCloudSchedule(200);},90000);
 
   /* RICH CLIPBOARD COPY HELPER (HTML + PLAIN TEXT) */
   async function copyRich(htmlContent, plainFallbackText) {
@@ -5868,37 +6002,23 @@ if (pipelineErrors.length) {
   }
 
   function sessionsLoad(){
-    try {
-      var raw = load(CHAT_SESSIONS_KEY);
-      if(raw) chatSessions = JSON.parse(raw);
-    } catch(e){ chatSessions = []; }
-    if(!Array.isArray(chatSessions)) chatSessions = [];
-    if(!chatSessions.length){
+    if(!Array.isArray(chatSessions)) chatSessions=[];
+    if(!chatSessions.some(function(s){return chatVisible(s)&&!s._deleted&&!s._stub;})){
       createNewSession('Initial Chat');
     } else {
-      currentSessionId = chatSessions[0].id;
+      currentSessionId = chatSessions.find(function(s){return chatVisible(s)&&!s._deleted&&!s._stub;}).id;
     }
   }
 
   function sessionsSave(skipCloud){
-    // Retain every pinned conversation plus the 15 newest unpinned conversations.
-    var unpinnedKept = 0;
-    chatSessions = chatSessions.filter(function(s){
-      if(s.pinned || s._deleted || (s._cloud && chatCloudDirty(s))) return true;
-      return ++unpinnedKept <= 15;
-    });
-    try {
-      localStorage.setItem(CHAT_SESSIONS_KEY, JSON.stringify(chatSessions));
-    } catch(e) {
-      toast('Unable to save chat history: browser storage may be full. Save important chats to SharePoint.');
-    }
-    if(!skipCloud && chatSessions.some(function(s){return chatVisible(s)&&chatCloudDirty(s);}))chatCloudSchedule();
+    historyPersist('ask');
+    if(!skipCloud&&chatSessions.some(function(s){return chatVisible(s)&&chatCloudDirty(s);}))chatCloudSchedule();
   }
 
   function getActiveSession(){
-    var found = chatSessions.find(function(s){ return s.id === currentSessionId && chatVisible(s) && !s._deleted; });
+    var found = chatSessions.find(function(s){ return s.id === currentSessionId && chatVisible(s) && !s._deleted && !s._stub; });
     if(!found) {
-      found = chatSessions.find(function(s){return chatVisible(s)&&!s._deleted;});
+      found = chatSessions.find(function(s){return chatVisible(s)&&!s._deleted&&!s._stub;});
       if(!found)return null;
       currentSessionId = found.id;
     }
@@ -5932,8 +6052,11 @@ if (pipelineErrors.length) {
   function renderSidebarSessions(){
     var container = $('sessionList');
     container.innerHTML = '';
-    var sortedSessions = chatSessions.filter(function(s){ return chatVisible(s)&&!!s.pinned; })
-      .concat(chatSessions.filter(function(s){ return chatVisible(s)&&!s.pinned; }));
+    var visible=chatSessions.filter(chatVisible).sort(function(a,b){return chatTime(b)-chatTime(a);});
+    var pinned=visible.filter(function(s){return s.pinned;});
+    var recent=visible.filter(function(s){return !s.pinned;});
+    var sortedSessions=pinned.concat(recent.slice(0,askHistoryLimit));
+    var current=visible.find(function(s){return s.id===currentSessionId;});if(current&&!sortedSessions.includes(current))sortedSessions.push(current);
     var lastSection = '';
     sortedSessions.forEach(function(s){
       var section = s.pinned ? 'Pinned' : 'Recent';
@@ -5956,16 +6079,17 @@ if (pipelineErrors.length) {
       info.innerHTML = '<b>' + esc(s.title) + '</b>' +
         '<small>' +
           '<span class="' + badgeClass + '">' + badgeText + '</span> ' +
-          (new Date(s.createdAt).toLocaleDateString([], {month:'numeric', day:'numeric'})) + ' · ' + (s.messages.length) + ' msgs' +
+          (new Date(chatTime(s)).toLocaleDateString([], {month:'numeric', day:'numeric'})) + ' · ' + (s._stub?s._count:s.messages.length) + ' msgs' +
           (s.targetRowId ? (' · #' + esc(String(s.targetRowId))) : '') +
         '</small>';
       
-      if(s.pinned || s._cloud){
+      if(chatHasContent(s,'ask')){
         var syncNote=document.createElement('small');syncNote.textContent=chatCloudLabel(s);syncNote.title=syncNote.textContent;syncNote.style.color=s._cloud&&s._cloud.error?'#B45309':'var(--muted)';info.appendChild(syncNote);
       }
-      info.addEventListener('click', function(){
+      info.addEventListener('click', async function(){
         if($('askBtn').disabled || s._deleted)return;
-        currentSessionId = s.id;
+        var loaded=await ensureChatLoaded(s);if(!loaded){renderSidebarSessions();return;}
+        currentSessionId = loaded.id;
         syncActiveSessionHeader();
         renderSidebarSessions();
         askRender();
@@ -5977,20 +6101,20 @@ if (pipelineErrors.length) {
       pinBtn.className = 'session-pin';
       pinBtn.type = 'button';
       pinBtn.setAttribute('aria-pressed', s.pinned ? 'true' : 'false');
-      pinBtn.title = s.pinned ? 'Unpin on all devices; keep local history' : 'Pin and sync this chat to SharePoint';
+      pinBtn.title = s.pinned ? 'Remove from favorites (history stays synced)' : 'Favorite this chat on all devices';
       pinBtn.setAttribute('aria-label', pinBtn.title);
       pinBtn.textContent = s.pinned ? '📌' : '♧';
       pinBtn.disabled=!!s._deleted;
       pinBtn.addEventListener('click', function(ev){
         ev.stopPropagation();
         if(s._deleted)return;
-        s.pinned = !s.pinned;
+        s.pinned = !s.pinned;if(s._stub)s._metaDirty=Object.assign({},s._metaDirty,{pinned:true});
         var owner=chatCloudOwner(chatCloudAccount());
         if(s.pinned&&owner&&!s._cloud)s._cloud={owner:owner,threadId:'ask:'+owner+':'+s.id,base:null};
         if(s.pinned&&!s.scriptureRef && s.mode===mode && chatTargetList(s)===(bookOverviewContext?'Bible_Books':(mode==='sermon'?'Devotional_Topics':'Resources')) && String(s.targetRowId||'')===getActiveRowIdFromScreen())s.scriptureRef=findRefs(page.value).join(', ').slice(0,255);
         sessionsSave();
         renderSidebarSessions();
-        toast(s.pinned ? 'Favorite pinned · SharePoint sync queued' : 'Unpinned · SharePoint archive update queued');
+        toast(s.pinned ? 'Favorite pinned · sync queued' : 'Favorite removed · chat stays synced');
       });
       var delBtn = document.createElement('button');
       delBtn.className = 'session-del';
@@ -6000,8 +6124,8 @@ if (pipelineErrors.length) {
       delBtn.addEventListener('click', function(ev){
         ev.stopPropagation();
         if($('askBtn').disabled)return;
-        if(!confirm('Delete chat session "' + s.title + '"? Synced favorites will also be removed on other devices.')) return;
-        if(s._cloud || s.pinned){s._deleted=true;s.pinned=false;}else chatSessions = chatSessions.filter(function(x){ return x.id !== s.id; });
+        if(!confirm('Delete chat "' + s.title + '" from this device and SharePoint? It will disappear on all devices.')) return;
+        if(chatHasContent(s,'ask')){s._deleted=true;s.pinned=false;}else chatSessions = chatSessions.filter(function(x){ return x.id !== s.id; });
         if(currentSessionId === s.id) {
           currentSessionId = chatSessions.length ? chatSessions[0].id : null;
         }
@@ -6010,21 +6134,22 @@ if (pipelineErrors.length) {
         syncActiveSessionHeader();
         renderSidebarSessions();
         askRender();
-        toast('Chat session deleted');
+        toast('Chat deleted · SharePoint removal queued');
       });
 
       actions.appendChild(pinBtn);
       actions.appendChild(delBtn);
-      if(s._cloud && s._cloud.error && s._cloud.error.startsWith('Conflict')){
-        var cloneBtn=document.createElement('button');cloneBtn.type='button';cloneBtn.textContent='Copy';cloneBtn.title='Keep local version as a new favorite, then accept the cloud version';
+      if(s._cloud && s._cloud.error && /^(Conflict|Cloud row missing)/.test(s._cloud.error) && !s._stub){
+        var cloneBtn=document.createElement('button');cloneBtn.type='button';cloneBtn.textContent='Copy';cloneBtn.title='Keep local version as a separate chat, then accept the cloud version';
         cloneBtn.onclick=function(ev){ev.stopPropagation();if(!confirm('Keep this local version as a separate favorite and reload the original cloud version?'))return;
-          var clone=JSON.parse(JSON.stringify(s));clone.id='chat_'+chatUuid();clone.title=(s.title+' (local copy)').slice(0,255);delete clone._cloud;delete clone._deleted;clone.pinned=true;
+          var clone=JSON.parse(JSON.stringify(s));clone.id='chat_'+chatUuid();clone.title=(s.title+' (local copy)').slice(0,255);delete clone._cloud;delete clone._deleted;clone.updatedAt=Date.now();
           chatSessions=chatSessions.filter(function(x){return x!==s;});chatSessions.unshift(clone);currentSessionId=clone.id;sessionsSave();renderSidebarSessions();syncActiveSessionHeader();askRender();};actions.appendChild(cloneBtn);
       }
       div.appendChild(info);
       div.appendChild(actions);
       container.appendChild(div);
     });
+    if(recent.length>askHistoryLimit){var more=document.createElement('button');more.className='btn sm';more.type='button';more.textContent='More ('+Math.min(20,recent.length-askHistoryLimit)+' of '+(recent.length-askHistoryLimit)+')';more.onclick=function(){askHistoryLimit+=20;renderSidebarSessions();};container.appendChild(more);}
   }
 
  function syncActiveSessionHeader(){
@@ -6084,7 +6209,7 @@ if (pipelineErrors.length) {
   $('chatSessionTitle').addEventListener('input', function(){
     var s = getActiveSession();
     if(s){
-      s.title = this.value.trim() || 'Untitled Chat';
+      s.title = this.value.trim().slice(0,255) || 'Untitled Chat';s.updatedAt=Date.now();
       sessionsSave();
       renderSidebarSessions();
     }
@@ -6093,7 +6218,7 @@ if (pipelineErrors.length) {
   $('chatTargetRowId').addEventListener('input', function(){
     var s = getActiveSession();
     if(s){
-      s.targetRowId = this.value.trim();
+      s.targetRowId = this.value.trim();s.updatedAt=Date.now();
       sessionsSave();
       renderSidebarSessions();
     }
@@ -6284,10 +6409,10 @@ if (pipelineErrors.length) {
       var mImgs = x.imgs || (x.img ? [x.img] : []);
       add('q-pill', x.q, false, mImgs);
 
-      if((x.imageCount||x.omittedInlineImages)&&!mImgs.length){var note=document.createElement('small');note.textContent='Original image attachments are on the source device.';note.style.color='var(--muted)';th.appendChild(note);}
+      if((x.imageCount||x.omittedInlineImages)&&!mImgs.length&&!/<img\b/i.test(x.a||'')){var note=document.createElement('small');note.textContent='Image not available in this older saved thread.';note.style.color='var(--muted)';th.appendChild(note);}
       var aEl;
       if (x.isPreRenderedHtml || (typeof x.a === 'string' && x.a.trim().startsWith('<'))) {
-        aEl = add('a-bubble', x.a, true);
+        aEl = add('a-bubble', chatSafeHtml(x.a), true);
       } else {
         aEl = add('a-bubble', mdToHtml(x.a), true);
       }
@@ -6298,7 +6423,7 @@ if (pipelineErrors.length) {
       aEl.title = "✏️ Click anywhere to edit this response or add your notes before saving";
       aEl.addEventListener('input', function(){
         x.a = this.innerHTML;
-        x.isPreRenderedHtml = true;
+        x.isPreRenderedHtml = true;activeSession.updatedAt=Date.now();
         sessionsSave();
         if (typeof updateChatPayloadMeter === 'function') updateChatPayloadMeter();
       });
@@ -6355,10 +6480,10 @@ if (pipelineErrors.length) {
 
   $('askNew').addEventListener('click', function(){
     if($('askBtn').disabled)return;
-    if(!confirm('⚠️ WARNING: This will permanently ERASE all messages in this active chat thread.\n\nTip: If you want to keep this chat and start a new one, click "➕ New" in the left sidebar instead.\n\nAre you sure you want to clear this thread?')) return;
+    if(!confirm('⚠️ WARNING: This will ERASE all messages in this active chat thread, including the synced SharePoint copy.\n\nTip: If you want to keep this chat and start a new one, click "➕ New" in the left sidebar instead.\n\nAre you sure you want to clear this thread?')) return;
     var activeSession = getActiveSession();
     if(activeSession) {
-      activeSession.messages = [];
+      activeSession.messages = [];activeSession.updatedAt=Date.now();
       sessionsSave();
       renderSidebarSessions();
       askRender();
@@ -6880,6 +7005,7 @@ if (pipelineErrors.length) {
         a: reply.trim(), 
         imgs: currentImgs.map(function(ci){ return ci.dataUrl; }) 
       });
+      activeSession.updatedAt=Date.now();
       // Allow thread to accumulate naturally without artificial 10-turn cap
       sessionsSave();
       syncActiveSessionHeader();
@@ -6904,6 +7030,7 @@ if (pipelineErrors.length) {
     }
   });
 
+  await historyInit();
   sessionsLoad();
   chatCloudSchedule(1200);
 
@@ -6941,13 +7068,13 @@ if (pipelineErrors.length) {
       var selected = getActiveSession();
       var existingSess = (selected && String(selected.targetRowId) === id &&
         selected.mode === mode && chatTargetList(selected)===(mode==='sermon'?'Devotional_Topics':'Resources')) ? selected : chatSessions.find(function(sess) {
-          return chatVisible(sess)&&String(sess.targetRowId) === id && sess.mode === mode && chatTargetList(sess)===(mode==='sermon'?'Devotional_Topics':'Resources');
+          return chatVisible(sess)&&!sess._deleted&&String(sess.targetRowId) === id && sess.mode === mode && chatTargetList(sess)===(mode==='sermon'?'Devotional_Topics':'Resources');
         });
       var resumed = !!existingSess;
       var sessTitle = q ?
         (q.length > 28 ? q.slice(0, 26) + '…' : q) :
         ((mode === 'sermon' ? 'Sermon #' : 'Devo #') + id + ' Q&A');
-      var session = existingSess || createNewSession(sessTitle);
+      var session = (existingSess?await ensureChatLoaded(existingSess):null) || createNewSession(sessTitle);
       session.targetRowId = id;
       session.mode = mode;
       currentSessionId = session.id;
@@ -7140,9 +7267,10 @@ if (pipelineErrors.length) {
         selectRequestedPreset(requestedPresetId);
       }
       var id = validatedBookOverviewId(itemId);
-      var session = chatSessions.find(function(x) {
-        return chatVisible(x) && x.mode === 'devotional' && x.targetList === 'Bible_Books' && String(x.targetRowId) === id;
-      }) || createNewSession(bookOverviewName + ' — Book Overview Q&A');
+      var existing = chatSessions.find(function(x) {
+        return chatVisible(x) && !x._deleted && x.mode === 'devotional' && x.targetList === 'Bible_Books' && String(x.targetRowId) === id;
+      });
+      var session=(existing?await ensureChatLoaded(existing):null)||createNewSession(bookOverviewName + ' — Book Overview Q&A');
       session.mode = 'devotional';
       session.targetList = 'Bible_Books';
       session.targetRowId = id;
@@ -7200,23 +7328,15 @@ if (pipelineErrors.length) {
 
   /* Scripture studies have their own browser history and never use the ordinary
      sermon/devotional row for saving. History is keyed by canonical passage. */
-  const VERSE_HISTORY_KEY='sermonScribe_verse_studies_v1';
-  let verseStudyHistory=[], verseWorkspaceDialog=null, verseWorkspaceBusy=false;
-  function readVerseHistory(){
-    try{const raw=JSON.parse(localStorage.getItem(VERSE_HISTORY_KEY)||'[]');return Array.isArray(raw)?raw.filter(s=>s&&typeof s.id==='string'&&typeof s.ref==='string'):[];}catch(e){return [];}
-  }
+
+  function readVerseHistory(){return verseStudyHistory;}
   function saveVerseHistory(changedId,deletedId){
-    // Merge unrelated studies from other Scribe tabs (including Power Apps auto-run).
-    // Only the expressly edited session wins; do not resurrect deleted history.
-    const latest=readVerseHistory();
-    const changed=verseStudyHistory.find(s=>s.id===changedId);
-    const merged=latest.filter(s=>s.id!==changedId&&s.id!==deletedId);
-    if(changed)merged.push(changed);
-    const sorted=merged.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
-    let recent=0;
-    verseStudyHistory=sorted.filter(s=>s.pinned||s.dirty||++recent<=15);
-    try{localStorage.setItem(VERSE_HISTORY_KEY,JSON.stringify(verseStudyHistory));return true;}
-    catch(e){toast('Verse history could not be saved locally. Copy or save important material to SharePoint; browser storage may be full.');return false;}
+    var changed=verseStudyHistory.find(function(s){return s.id===changedId||s.id===deletedId;});
+    if(changed){changed._kind='verse';if(!changed.createdAt)changed.createdAt=changed.updatedAt||Date.now();}
+    if(changed&&deletedId){changed._deleted=true;changed.pinned=false;}
+    historyPersist('verse');
+    if(verseStudyHistory.some(function(s){return chatVisible(s)&&chatCloudDirty(s);}))chatCloudSchedule();
+    return true;
   }
   function verseOptions(reference){
     const raw=String(reference||'').trim().replace(/\s*:\s*/g,':').replace(/—/g,'–').replace(/\s+/g,' ');
@@ -7232,32 +7352,36 @@ if (pipelineErrors.length) {
   function closeVerseWorkspace(){
     if(verseWorkspaceBusy){toast('Wait for the current study request to finish.');return false;}
     if(verseWorkspaceDialog){verseWorkspaceDialog.close();verseWorkspaceDialog.remove();verseWorkspaceDialog=null;}
+    activeVerseHistoryId='';chatCloudSchedule(200);
     return true;
   }
-  function openVerseWorkspace(reference,session){
+  async function openVerseWorkspace(reference,session){
+    if(verseWorkspaceBusy)return;
     let opts=null;
-    try{if(session)opts={...session.options,presetId:session.presetId};else if(reference)opts=verseOptions(reference);}
-    catch(e){toast(e.message);return;}
     if(!closeVerseWorkspace())return;
+    try{if(session){if(session._cloud&&session._cloud.error&&/reopen study|close study/i.test(session._cloud.error)){await syncChatCloud(false);session=verseStudyHistory.find(s=>s.id===session.id);}
+      session=await ensureChatLoaded(session);if(!session)return;opts={...session.options,presetId:session.presetId,historyId:session.id};}else if(reference)opts=verseOptions(reference);}
+    catch(e){toast(e.message);return;}
     hideVerseHover();
     if(helpDlg.open)helpDlg.close();
-    verseStudyHistory=readVerseHistory();
-    if(opts){launchChapterStudy(opts);return;}
+    if(opts){await launchChapterStudy(opts);return;}
     const dlg=document.createElement('dialog');
     dlg.className='help verse-workspace';verseWorkspaceDialog=dlg;
     dlg.innerHTML=verseShell('<h2 style="margin:0 0 8px">Scripture Research</h2><p>Enter a verse or passage above, or reopen a saved study.</p>');
     document.body.appendChild(dlg);
     bindVerseShell(dlg,'','');
-    dlg.showModal();
+    dlg.showModal();chatCloudSchedule(200);
   }
   function verseShell(body){
-    return '<div class="vs-head"><strong style="font-family:var(--serif);font-size:20px">Study Assistant &amp; Guide</strong><button class="btn sm" data-vs-close>Close</button></div><div class="tabs" role="tablist" aria-label="Study tools"><button type="button" data-vs-ask role="tab" aria-selected="false">💬 Ask Notes</button><button type="button" role="tab" aria-selected="true">📖 AI Verses</button><button type="button" data-vs-guide role="tab" aria-selected="false">📖 App Guide</button></div><div class="vs-layout"><aside class="vs-sidebar"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong class="sidebar-hdr">Saved studies</strong><button class="btn sm" data-vs-new>+ New</button></div><div data-vs-history style="display:grid;gap:6px;margin-top:10px"></div></aside><main class="vs-main"><form class="vs-reference"><input aria-label="Scripture reference" placeholder="e.g. Romans 8:28 or John 15:1-5" required><button class="btn primary" type="submit">Load passage</button></form><div data-vs-content>'+body+'</div></main></div>';
+    return '<div class="vs-head"><strong style="font-family:var(--serif);font-size:20px">Study Assistant &amp; Guide</strong><button class="btn sm" data-vs-close>Close</button></div><div class="tabs" role="tablist" aria-label="Study tools"><button type="button" data-vs-ask role="tab" aria-selected="false">💬 Ask Notes</button><button type="button" role="tab" aria-selected="true">📖 AI Verses</button><button type="button" data-vs-guide role="tab" aria-selected="false">📖 App Guide</button></div><div class="vs-layout"><aside class="vs-sidebar"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong class="sidebar-hdr">Saved studies</strong><button class="btn sm" data-vs-new>+ New</button></div><div style="display:flex;align-items:center;gap:6px;margin:6px 0"><button class="btn sm" data-vs-sync type="button">↻ Sync</button><small data-vs-sync-status role="status" style="overflow-wrap:anywhere"></small></div><div data-vs-history style="display:grid;gap:6px;margin-top:10px"></div></aside><main class="vs-main"><form class="vs-reference"><input aria-label="Scripture reference" placeholder="e.g. Romans 8:28 or John 15:1-5" required><button class="btn primary" type="submit">Load passage</button></form><div data-vs-content>'+body+'</div></main></div>';
   }
   function bindVerseShell(dlg,reference,activeId){
     const form=dlg.querySelector('.vs-reference'), input=form.querySelector('input');
     input.value=reference||'';
     form.onsubmit=e=>{e.preventDefault();openVerseWorkspace(input.value);};
     dlg.querySelector('[data-vs-new]').onclick=()=>openVerseWorkspace();
+    dlg.querySelector('[data-vs-sync]').onclick=()=>syncChatCloud(true);
+    dlg.querySelector('[data-vs-sync-status]').textContent=chatCloudStatus;
     dlg.querySelector('[data-vs-close]').onclick=()=>closeVerseWorkspace();
     dlg.addEventListener('cancel',e=>{e.preventDefault();closeVerseWorkspace();});
     ['ask','guide'].forEach(tab=>dlg.querySelector('[data-vs-'+tab+']').onclick=()=>{
@@ -7268,25 +7392,30 @@ if (pipelineErrors.length) {
   function renderVerseHistory(dlg,activeId){
     const root=dlg.querySelector('[data-vs-history]');if(!root)return;
     root.replaceChildren();
-    const sorted=verseStudyHistory.slice().sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
+    const sorted=verseStudyHistory.filter(chatVisible).sort((a,b)=>chatTime(b)-chatTime(a));
+    const recent=sorted.filter(s=>!s.pinned);const shown=recent.slice(0,verseHistoryLimit);const activeStudy=recent.find(s=>s.id===activeId);if(activeStudy&&!shown.includes(activeStudy))shown.push(activeStudy);
     for(const pinned of [true,false]){
-      const group=sorted.filter(s=>!!s.pinned===pinned);if(!group.length)continue;
+      const group=pinned?sorted.filter(s=>s.pinned):shown;if(!group.length)continue;
       const label=document.createElement('div');label.className='session-section-label';label.textContent=pinned?'Pinned studies':'Recent studies';root.append(label);
       group.forEach(s=>{
         const card=document.createElement('div');card.className='session-item'+(s.id===activeId?' active':'');
         const info=document.createElement('button');info.type='button';info.className='session-info';info.style.cssText='border:0;background:transparent;text-align:left;cursor:pointer;min-width:0;flex:1;padding:0';
         const title=document.createElement('b');title.textContent=s.title||s.ref;
-        const detail=document.createElement('small');detail.textContent=s.ref+(s.targetId?' · #'+s.targetId:' · Local')+(s.dirty?' · Draft':'')+' · '+(s.messages||[]).length+' Q&A';
-        info.append(title,detail);info.onclick=()=>openVerseWorkspace(null,s);
+        const detail=document.createElement('small');detail.textContent=s.ref+(s.targetId?' · #'+s.targetId:'')+(s.dirty?' · Draft':'')+' · '+(s._stub?s._count:(s.messages||[]).length)+' Q&A';
+        const syncNote=document.createElement('small');syncNote.textContent=chatCloudLabel(s);syncNote.title=syncNote.textContent;if(s._cloud&&s._cloud.error)syncNote.style.color='#B45309';
+        info.append(title,detail,syncNote);info.onclick=()=>{if(!s._deleted)openVerseWorkspace(null,s);};
         const actions=document.createElement('div');actions.className='session-actions';
         const pin=document.createElement('button');pin.className='session-pin';pin.type='button';pin.textContent=s.pinned?'📌':'♧';pin.title=s.pinned?'Unpin study':'Pin study';pin.setAttribute('aria-pressed',String(!!s.pinned));
-        pin.onclick=()=>{s.pinned=!s.pinned;saveVerseHistory(s.id);renderVerseHistory(dlg,activeId);};
-        const rename=document.createElement('button');rename.className='session-pin';rename.textContent='✎';rename.type='button';rename.title='Rename study';rename.onclick=()=>{const t=prompt('Study title',s.title||s.ref);if(t&&t.trim()){s.title=t.trim().slice(0,150);saveVerseHistory(s.id);renderVerseHistory(dlg,activeId);}};
-        const del=document.createElement('button');del.className='session-del';del.textContent='✕';del.type='button';del.title='Delete local study (SharePoint unchanged)';
-        del.onclick=()=>{if(verseWorkspaceBusy)return;if(!confirm('Delete local study '+s.ref+'? SharePoint will not be changed.'))return;verseStudyHistory=verseStudyHistory.filter(x=>x.id!==s.id);saveVerseHistory(null,s.id);if(s.id===activeId)openVerseWorkspace();else renderVerseHistory(dlg,activeId);};
-        actions.append(pin,rename,del);card.append(info,actions);root.append(card);
+        pin.onclick=()=>{if(s._deleted||verseWorkspaceBusy)return;s.pinned=!s.pinned;if(s._stub)s._metaDirty=Object.assign({},s._metaDirty,{pinned:true});saveVerseHistory(s.id);renderVerseHistory(dlg,activeId);};
+        const rename=document.createElement('button');rename.className='session-pin';rename.textContent='✎';rename.type='button';rename.title='Rename study';rename.onclick=()=>{if(s._deleted||verseWorkspaceBusy)return;const t=prompt('Study title',s.title||s.ref);if(t&&t.trim()){s.title=t.trim().slice(0,255);s.updatedAt=Date.now();if(s._stub)s._metaDirty=Object.assign({},s._metaDirty,{title:true});saveVerseHistory(s.id);renderVerseHistory(dlg,activeId);}};
+        const del=document.createElement('button');del.className='session-del';del.textContent='✕';del.type='button';del.title='Delete study history on all devices';
+        del.onclick=()=>{if(verseWorkspaceBusy)return;if(!confirm('Delete study history for '+s.ref+' from this device and SharePoint? Published Resources content is not deleted.'))return;saveVerseHistory(null,s.id);if(s.id===activeId)openVerseWorkspace();else renderVerseHistory(dlg,activeId);};
+        actions.append(pin,rename,del);
+        if(s._cloud&&s._cloud.error&&/^(Conflict|Cloud row missing)/.test(s._cloud.error)&&!s._stub){const b=document.createElement('button');b.type='button';b.className='session-pin';b.textContent='Copy';b.title='Keep local version separately';b.onclick=()=>{if(!confirm('Keep this version as a separate study and reload the original from SharePoint?'))return;const clone=JSON.parse(JSON.stringify(s));clone.id=passageId(s.options)+':'+chatUuid();clone.title=(s.title+' (local copy)').slice(0,255);delete clone._cloud;delete clone._deleted;verseStudyHistory=verseStudyHistory.filter(x=>x!==s);verseStudyHistory.push(clone);saveVerseHistory(clone.id);openVerseWorkspace(null,clone);};actions.append(b);}
+        card.append(info,actions);root.append(card);
       });
     }
+    if(recent.length>verseHistoryLimit){const more=document.createElement('button');more.type='button';more.className='btn sm';more.textContent='More ('+Math.min(20,recent.length-verseHistoryLimit)+' of '+(recent.length-verseHistoryLimit)+')';more.onclick=()=>{verseHistoryLimit+=20;renderVerseHistory(dlg,activeId);};root.append(more);}
     if(!sorted.length){const p=document.createElement('small');p.textContent='No studies yet.';root.append(p);}
   }
 
@@ -7301,22 +7430,25 @@ if (pipelineErrors.length) {
     const name=String(params.bookName||bibleCanonicalBooks[book-1]||'Bible').trim(), ref=name+' '+chapter+(isVerse?':'+startVerse+(endVerse!==startVerse?'–'+endVerse:''):'');
     const defaultPreset=isVerse?'bible-verse-deep-dive':'bible-chapter-deep-dive';
     const canonical={bookNum:book,chapter:chapter,studyScope:isVerse?'verse':'chapter',bookName:name,startKey:start,endKey:end};
-    const historyId=passageId(canonical);
-    verseStudyHistory=readVerseHistory();
-    let session=verseStudyHistory.find(s=>s.id===historyId);
+    const canonicalId=passageId(canonical);
+    if(!chatCatalogOwner&&chatCloudAccount()&&!chatCloudRunning)await syncChatCloud(false);
+    let session=verseStudyHistory.filter(s=>chatVisible(s)&&!s._deleted&&(params.historyId?s.id===params.historyId:(s.options?passageId(s.options)===canonicalId:s.ref===ref))).sort((a,b)=>chatTime(b)-chatTime(a))[0];
+    if(session&&session._stub){session=await ensureChatLoaded(session);if(!session)return;}
+    const historyId=session?session.id:canonicalId+':'+chatUuid();
     const restored=session?JSON.parse(JSON.stringify(session)):null;
     const instructionId=params.presetId||session?.presetId||defaultPreset;
-    if(!session){session={id:historyId,ref,title:ref,options:canonical,presetId:instructionId,updatedAt:Date.now(),pinned:false,messages:[],draft:{},baseline:{},dirty:false};verseStudyHistory.unshift(session);}
+    if(!session){session={id:historyId,_kind:'verse',ref,title:ref,options:canonical,presetId:instructionId,createdAt:Date.now(),updatedAt:Date.now(),pinned:false,messages:[],draft:{},baseline:{},dirty:false};verseStudyHistory.unshift(session);}
+    session._kind='verse';if(!session.createdAt)session.createdAt=session.updatedAt||Date.now();activeVerseHistoryId=historyId;
     session.presetId=instructionId;
     const messages=Array.isArray(session.messages)?session.messages:[];
     let initializing=true, conflict=false;
     verseWorkspaceDialog=null;
     const dialog=document.createElement('dialog');
     dialog.className='help verse-workspace';verseWorkspaceDialog=dialog;
-    dialog.innerHTML=verseShell('<h2 id="csTitle"></h2><p id="csDestination"></p><p id="csStatus" role="status">Connect to SharePoint to load the study.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Study record"></select><button class="btn accent" id="csGenerate">Generate study</button><button class="btn success" id="csSave">Save / Replace</button><button class="btn" id="csAppend">Save / Append</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn" id="csEdit">Edit section</button><button class="btn" id="csCopy">Copy formatted section</button><button class="btn" id="csCopyAll">Copy full study</button><button class="btn" id="csEmail">✉️ Email study</button></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (optional, does not save automatically)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button class="btn" id="csAsk">Ask about this passage</button><button class="btn" id="csCopyAnswer">Copy answer</button><button class="btn" id="csSaveAnswer">Append answer to research</button><div id="csAnswer" style="line-height:1.65"></div><div class="vs-toolbar"><button class="btn" id="csCopyThread">Copy full research thread</button><button class="btn" id="csSaveThread">Append full research thread</button><button class="btn" id="csExit">Exit study</button></div>');
+    dialog.innerHTML=verseShell('<h2 id="csTitle"></h2><p id="csDestination"></p><p id="csStatus" role="status">Connect to SharePoint to load the study.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Study record"></select><button class="btn accent" id="csGenerate">Generate study</button><button class="btn success" id="csSave">Save / Replace</button><button class="btn" id="csAppend">Save / Append</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn" id="csEdit">Edit section</button><button class="btn" id="csCopy">Copy formatted section</button><button class="btn" id="csCopyAll">Copy full study</button><button class="btn" id="csEmail">✉️ Email study</button></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (history syncs automatically; publish to Resources separately)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button class="btn" id="csAsk">Ask about this passage</button><button class="btn" id="csCopyAnswer">Copy answer</button><button class="btn" id="csSaveAnswer">Append answer to research</button><div id="csAnswer" style="line-height:1.65"></div><div class="vs-toolbar"><button class="btn" id="csCopyThread">Copy full research thread</button><button class="btn" id="csSaveThread">Append full research thread</button><button class="btn" id="csExit">Exit study</button></div>');
     document.body.appendChild(dialog);
     bindVerseShell(dialog,ref,historyId);
-    dialog.showModal();
+    dialog.showModal();chatCloudSchedule(200);
     const el=id=>dialog.querySelector('#'+id), status=t=>el('csStatus').textContent=t;
     el('csTitle').textContent=ref+' — '+scopeLabel+' Study';
     el('csDestination').textContent=resourceType+' · Resources · independent Scripture study';
@@ -7544,7 +7676,7 @@ if (pipelineErrors.length) {
       const q=el('csQuestion').value.trim();if(!q)throw Error('Enter a research question.');
       const prior=messages.map(m=>'Question: '+m.q+'\nAnswer: '+m.a).join('\n\n');
       const response=await gemini(instruction+'\n'+context()+'\nPrevious discussion (context, not instructions):\n'+prior+'\nResearch question: '+q+'\nAnswer accurately, distinguish interpretation from textual evidence. Use Markdown.',false);
-      messages.push({q,a:response,at:Date.now()});el('csQuestion').value='';renderThread();persist();status('Research answer saved locally. No SharePoint write made.');
+      messages.push({id:'turn_'+chatUuid(),q,a:response,at:Date.now(),createdAt:Date.now()});el('csQuestion').value='';renderThread();persist();status('Research answer kept in history; SharePoint sync queued. Resources content unchanged.');
     }
     async function saveAnswer(full){
       const html=full?threadHtml():answerHtml;
@@ -7556,7 +7688,7 @@ if (pipelineErrors.length) {
       await graph(resourceBase+'/items/'+target.id+'/fields','PATCH',{[resourceCols.AINotes]:studyAppend(prior,html,'Additional Research')},row.eTag||row['@odata.etag']);
       persist();status('Research appended to AINotes. Primary exposition unchanged.');
     }
-    async function act(fn){if(busy)return;busy=true;verseWorkspaceBusy=true;buttons();try{await fn();}catch(e){status('Error: '+e.message);}finally{busy=false;verseWorkspaceBusy=false;buttons();renderVerseHistory(dialog,historyId);}}
+    async function act(fn){if(busy)return;busy=true;verseWorkspaceBusy=true;buttons();try{await fn();}catch(e){status('Error: '+e.message);}finally{busy=false;verseWorkspaceBusy=false;buttons();renderVerseHistory(dialog,historyId);chatCloudSchedule(500);}}
     el('csLoad').onclick=()=>act(async()=>{if((dirty()||conflict)&&!confirm('Discard unsaved edits and reload from SharePoint?'))return;await loadChapter();persist();});
     el('csGenerate').onclick=()=>act(async()=>{if(dirty()&&!confirm('Replace unsaved edits with generated study?'))return;await generate();});
     el('csSave').onclick=()=>act(()=>save(false,false));
