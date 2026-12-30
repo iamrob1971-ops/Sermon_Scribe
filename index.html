@@ -252,6 +252,27 @@ dialog.verse-workspace{width:min(1280px,96vw);max-height:92vh;padding:0;border:1
 .help .tabs button{border:0;background:none;padding:9px 16px;font:inherit;font-size:13.5px;font-weight:600;color:var(--muted);border-bottom:3px solid transparent;cursor:pointer;margin-bottom:-1px;transition:.15s}
 .help .tabs button[aria-selected="true"]{color:var(--violet);border-bottom-color:var(--violet)}
 .help .tabs button:hover{color:var(--violet)}
+dialog.research-library{width:min(1000px,96vw);max-height:90vh}
+.research-library .rl-body{padding:16px 20px;max-height:78vh;overflow:auto;display:grid;gap:10px}
+.research-library .rl-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.research-library .rl-controls input[data-rl-search]{flex:1 1 100%;padding:10px}
+.research-library .rl-controls input:not([type=checkbox]),.research-library select{min-width:0;padding:7px;border:1px solid var(--line);border-radius:6px}
+.research-library .rl-controls label{font-size:12px;display:flex;gap:4px;align-items:center}
+.research-library small{color:var(--muted);overflow-wrap:anywhere}
+.research-library .rl-list{display:grid;gap:9px}
+.research-library .rl-card,.research-library .rl-detail{border:1px solid var(--line);border-radius:10px;padding:13px;display:grid;gap:8px;overflow-wrap:anywhere}
+.research-library .rl-detail{background:var(--paper);border-color:var(--violet)}
+.research-library .rl-meta{font-size:12px;color:var(--violet);font-weight:600}
+.research-library .rl-question{font:inherit;font-weight:650;color:var(--ink);text-align:left;border:0;background:none;padding:0;cursor:pointer}
+.research-library .rl-question:hover{text-decoration:underline}
+.research-library .rl-preview{font-size:13px;line-height:1.5;color:var(--muted)}
+.research-library .rl-foot,.research-library .rl-actions{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.research-library .rl-answer{line-height:1.6;max-height:48vh;overflow:auto}
+.research-library img{max-width:100%;height:auto}
+.research-library [hidden]{display:none!important}
+.rl-highlight{outline:2px solid var(--violet);outline-offset:2px}
+@media(max-width:700px){.help .tabs{flex-wrap:wrap;padding:6px}.help .tabs button{padding:7px 9px}.research-library .rl-body{padding:10px}}
+
 
 .ask-container{display:grid;grid-template-columns:240px 1fr;min-height:500px;max-height:min(72vh, 740px);background:#FBFAFD}
 .chat-sidebar{border-right:1px solid var(--line);background:#F8FAFD;display:flex;flex-direction:column;padding:12px 10px;gap:8px;overflow-y:auto}
@@ -735,6 +756,7 @@ dialog.verse-workspace{width:min(1280px,96vw);max-height:92vh;padding:0;border:1
   <div class="tabs" role="tablist" aria-label="Help and Chat">
     <button type="button" role="tab" id="tabAsk" aria-selected="true" aria-controls="panelAsk">💬 Ask Notes</button>
     <button type="button" role="tab" id="tabVerses" aria-selected="false" title="Open the Scripture research workspace">📖 AI Verses</button>
+    <button type="button" id="tabResearch" title="Browse individual questions across saved research">📚 Research Library</button>
     <button type="button" role="tab" id="tabHow" aria-selected="false" aria-controls="panelHow">📖 App Guide</button>
   </div>
   
@@ -5788,10 +5810,11 @@ if (pipelineErrors.length) {
     if(p.targetRowId && !/^[1-9][0-9]*$/.test(p.targetRowId))throw new Error('Invalid target row ID; local copy kept.');
     if(p.title.length>255 || p.scriptureRef.length>255)throw new Error('Title or Scripture reference exceeds 255 characters.');
     var last=p.messages.reduce(function(t,m){return Math.max(t,m.createdAt||0);},0);
-    return {Title:p.title,ThreadId:threadId,OwnerId:owner,ChatType:p.study?'AIVerse':'AskNotes',Mode:p.mode,TargetList:p.targetList,
+    var stamp=new Date().toISOString();
+    return {QAIndex_JSON:p.deleted?'':makeQaIndex(p,stamp),Title:p.title,ThreadId:threadId,OwnerId:owner,ChatType:p.study?'AIVerse':'AskNotes',Mode:p.mode,TargetList:p.targetList,
       TargetRowId:p.targetRowId?Number(p.targetRowId):null,ScriptureRef:p.scriptureRef,Thread_JSON:json,
       Pinned:p.pinned,IsDeleted:p.deleted,MessageCount:p.deleted?0:p.messages.length,
-      LastMessageAt:!p.deleted&&last?new Date(last).toISOString():null,ChatUpdatedAt:new Date().toISOString()};
+      LastMessageAt:!p.deleted&&last?new Date(last).toISOString():null,ChatUpdatedAt:stamp};
   }
   function chatCloudRead(item){
     var f=item.fields||{},p=JSON.parse(f.Thread_JSON||'null');
@@ -5896,9 +5919,19 @@ if (pipelineErrors.length) {
                 var patch={ChatUpdatedAt:new Date().toISOString()};
                 if(s._metaDirty&&s._metaDirty.pinned)patch.Pinned=!!s.pinned;
                 if(s._metaDirty&&s._metaDirty.title)patch.Title=s.title;
-                if(s._deleted){patch.IsDeleted=true;patch.Pinned=false;patch.Thread_JSON='';patch.MessageCount=0;patch.LastMessageAt=null;}
+                if(s._deleted){patch.IsDeleted=true;patch.Pinned=false;patch.Thread_JSON='';patch.QAIndex_JSON='';patch.MessageCount=0;patch.LastMessageAt=null;}
+                else{
+                  // Rename/favorite a metadata-only thread without downloading its full body.
+                  try{
+                    var indexed=await chatCloudRequest(root+'/'+item.id+'?$expand=fields($select=OwnerId,ThreadId,ChatUpdatedAt,MessageCount,QAIndex_JSON)',token);
+                    if(indexed.fields?.OwnerId===owner&&indexed.fields.ThreadId===meta.threadId&&catalogEtag(indexed)===etag){
+                      var previews=parseQaIndex(indexed.fields);
+                      if(previews)patch.QAIndex_JSON=JSON.stringify({version:1,stamp:patch.ChatUpdatedAt,turns:previews});
+                    }
+                  }catch(e){logSync('Research metadata preview deferred: '+e.message);}
+                }
                 await historyPersist(kind);
-                await chatCloudRequest(root+'/'+item.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(patch)});
+                await researchWrite(root+'/'+item.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(patch)});
                 if(s._deleted){historyReplace(kind,s,null);continue;}
                 Object.assign(item.fields,patch);delete s._metaDirty;
               }
@@ -5912,11 +5945,11 @@ if (pipelineErrors.length) {
               throw Error('Conflict: deleted on another device. Copy to keep the local version.');
             }
             if(item&&!dirty&&!isActive&&meta.etag){historyReplace(kind,s,catalogStub(item,owner));continue;}
-            if(item&&!dirty&&isActive&&kind==='verse'&&meta.etag){meta.error='Updated on another device · reopen study';continue;}
             var remote=null,full=null,desired=local;
             if(item){
               if(unchanged&&base){remote=base;full=item;}
               else {full=await cloudFull(root,item,token,owner);remote=chatCloudRead(full);}
+              if(kind==='verse'&&isActive&&!dirty&&!unchanged&&meta.etag&&!chatSame(base,remote)){meta.error='Updated on another device · reopen study';continue;}
               if(kind==='verse'&&isActive&&!unchanged&&!chatSame(base,remote)&&!chatSame(local,remote)&&!local.deleted){
                 meta.error='Cloud changed · close study to merge or resolve';failures.push(s.title+': '+meta.error);continue;
               }
@@ -5937,10 +5970,10 @@ if (pipelineErrors.length) {
                 var etag=(full||item).eTag||(full||item)['@odata.etag'];
                 if(!etag){var current=await cloudFull(root,item,token,owner);if(!chatSame(chatCloudRead(current),remote))throw Error('Cloud changed; retry sync.');etag=current.eTag||current['@odata.etag'];}
                 if(!etag)throw Error('SharePoint version missing; no overwrite attempted.');
-                var written=await chatCloudRequest(root+'/'+item.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(fields)});
+                var written=await researchWrite(root+'/'+item.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(fields)});
                 versionTag=catalogEtag(written);
               }else{
-                var created=await chatCloudRequest(root,token,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fields:fields})});
+                var created=await researchWrite(root,token,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fields:fields})});
                 itemId=String(created.id||'');versionTag=catalogEtag(created);
               }
               stamp=fields.ChatUpdatedAt;
@@ -5979,8 +6012,236 @@ if (pipelineErrors.length) {
     }finally{
       chatCloudRunning=false;if(button)button.disabled=false;
       if(chatCloudAgain)chatCloudSchedule(1500);
+      if(researchDialog){researchRender();if(!researchBusy)researchRefresh(false,true);else researchPending=true;}
     }
   }
+  /* Research Library: a derived question index, never a published Resources record. */
+  var researchDialog=null, researchRows=new Map(), researchOwner='', researchBusy=false, researchRun=0, researchLimit=20, researchPending=false, researchCacheLoaded=false;
+  function researchPlain(value,html){
+    var s=String(value||'');
+    if(html||/<(?:p|div|h[1-6]|ul|ol|li|strong|em|br|img|table|script|style)\b/i.test(s)){
+      var t=document.createElement('template');t.innerHTML=s;
+      t.content.querySelectorAll('script,style,iframe,object,embed,svg,math,template,img').forEach(n=>n.remove());
+      t.content.querySelectorAll('p,div,h1,h2,h3,h4,h5,h6,li,br,tr,td,blockquote,pre').forEach(n=>n.after(document.createTextNode(' ')));
+      s=t.content.textContent||'';
+    }else{
+      s=s.replace(/!\[[^\]]*\]\([^\n]*?\)/g,' ').replace(/\[([^\]]+)\]\([^\n]*?\)/g,'$1').replace(/(^|\n)\s*(?:#{1,6}\s+|[-*]\s+|>\s*)/g,'$1').replace(/[*_`]/g,'');
+    }
+    return s.replace(/data:image\/[^\s"'<>]+/gi,' ').replace(/\s+/g,' ').trim();
+  }
+  function researchExcerpt(s,n){var a=Array.from(s);return a.length>n?a.slice(0,n).join('').trimEnd()+'…':s;}
+  var researchPreviewCache=new WeakMap();
+  function researchTurn(m,id,at){
+    var c=researchPreviewCache.get(m);
+    if(c&&c.q===m.q&&c.a===m.a&&c.html===m.isPreRenderedHtml&&c.turn.turnId===id&&c.turn.at===at)return c.turn;
+    var turn={turnId:id,q:researchExcerpt(researchPlain(m.q,false),4000),preview:researchExcerpt(researchPlain(m.a,m.isPreRenderedHtml),280),at:at};
+    researchPreviewCache.set(m,{q:m.q,a:m.a,html:m.isPreRenderedHtml,turn});return turn;
+  }
+  function makeQaIndex(p,stamp){
+    return JSON.stringify({version:1,stamp:String(stamp||''),turns:p.deleted?[]:p.messages.map(m=>researchTurn(m,m.id,Number(m.createdAt||m.at)||0))});
+  }
+  function researchLocalChanged(s){
+    var b=s._cloud?.base;
+    if(!b)return true;
+    var f=researchMeta(s,chatKind(s));
+    return s._deleted||f.Title!==b.title||f.Pinned!==b.pinned||String(f.ScriptureRef||'')!==String(b.scriptureRef||'')||String(f.TargetRowId||'')!==String(b.targetRowId||'')||f.TargetList!==b.targetList||f.Mode!==b.mode||(s.messages||[]).length!==b.messages.length||(s.messages||[]).some((m,i)=>m.id!==b.messages[i].id||m.q!==b.messages[i].q||m.a!==b.messages[i].a);
+  }
+  function parseQaIndex(f){
+    try{
+      var x=JSON.parse(f.QAIndex_JSON||'null'), ids=new Set();
+      if(!x||x.version!==1||!Array.isArray(x.turns)||x.turns.length!==Number(f.MessageCount||0)||Date.parse(x.stamp)!==Date.parse(f.ChatUpdatedAt))return null;
+      if(!x.turns.every(t=>t&&typeof t.turnId==='string'&&t.turnId&&!ids.has(t.turnId)&&ids.add(t.turnId)&&typeof t.q==='string'&&typeof t.preview==='string'&&Number.isFinite(t.at)))return null;
+      return x.turns;
+    }catch(e){return null;}
+  }
+  // An explicit field/size rejection must not prevent saving the authoritative conversation.
+  async function researchWrite(url,token,options){
+    try{return await chatCloudRequest(url,token,options);}
+    catch(e){
+      if(![400,413,422].includes(e.status))throw e;
+      var body=JSON.parse(options.body),f=body.fields||body;
+      if(!Object.prototype.hasOwnProperty.call(f,'QAIndex_JSON'))throw e;
+      delete f.QAIndex_JSON;
+      logSync('Research preview write deferred: '+e.message);
+      return chatCloudRequest(url,token,Object.assign({},options,{body:JSON.stringify(body)}));
+    }
+  }
+  function researchMeta(s,kind){
+    return {Title:s.title,ChatType:kind==='verse'?'AIVerse':'AskNotes',Mode:kind==='verse'?(s.options?.studyScope||s.mode||'verse'):s.mode,TargetList:kind==='verse'?'Resources':chatTargetList(s),TargetRowId:s.targetId||s.targetRowId,ScriptureRef:s.ref||s.scriptureRef,Pinned:!!s.pinned};
+  }
+  function researchKey(s,kind,owner){return s._cloud?.threadId||chatThreadId(kind,owner||'local',s.id);}
+  function researchMode(f){return f.TargetList==='Bible_Books'?'Book':f.ChatType==='AIVerse'?(f.Mode==='chapter'?'Chapter':'Verse'):f.Mode==='sermon'?'Sermon':'Devotional';}
+  function researchCollect(){
+    var owner=chatCloudOwner(chatCloudAccount())||'', rows=new Map(), deleted=new Set(), missing=0,total=0;
+    if(owner&&owner===researchOwner)for(var [key,item] of researchRows){
+      var f=item.fields;
+      if(f.IsDeleted){deleted.add(key);continue;}
+      if(!Number(f.MessageCount))continue;
+      total++;
+      var turns=parseQaIndex(f);
+      if(!turns){missing++;continue;}
+      rows.set(key,{key,f,turns,item});
+    }
+    for(var kind of ['ask','verse'])for(var s of historyRows(kind)){
+      if(!chatVisible(s)||(s._cloud?.owner&&s._cloud.owner!==owner))continue;
+      var key=researchKey(s,kind,owner), remote=owner===researchOwner?researchRows.get(key):null;
+      if(s._deleted||deleted.has(key)){rows.delete(key);continue;}
+      if(s._stub){
+        var existing=rows.get(key);
+        if(existing&&s._metaDirty)existing.f=Object.assign({},existing.f,researchMeta(s,kind));
+        continue;
+      }
+      if(!(s.messages||[]).length){if(researchLocalChanged(s))rows.delete(key);continue;}
+      // Prefer pending local edits; do not replace a newer remote preview with an old cached conversation.
+      var changed=researchLocalChanged(s);
+      if(remote&&!changed&&s._cloud?.stamp!==catalogStamp(remote))continue;
+      if(!rows.has(key)||changed||!remote){
+        var turns=(s.messages||[]).map((m,i)=>{if(!m.id)m.id=s.id+'_m_'+i+'_'+(m.createdAt||m.at||s.createdAt||0);return researchTurn(m,m.id,Number(m.createdAt||m.at)||Number(s.createdAt)||0);});
+        rows.set(key,{key,f:researchMeta(s,kind),turns,item:remote,local:s});
+      }
+    }
+    var results=[];
+    for(var row of rows.values())for(var turn of row.turns)results.push({row,turn,mode:researchMode(row.f)});
+    return {results,missing,total};
+  }
+  function researchEl(tag,txt,cls){var x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;}
+  function researchButton(txt,action){var b=researchEl('button',txt,'btn sm');b.type='button';b.onclick=action;return b;}
+  function researchStatus(t){if(researchDialog)researchDialog.querySelector('[data-rl-status]').textContent=t;}
+  function researchRender(){
+    var d=researchDialog;if(!d)return;
+    var {results,missing,total}=researchCollect(), q=d.querySelector('[data-rl-search]').value.trim().toLowerCase(), type=d.querySelector('[data-rl-type]').value, modeFilter=d.querySelector('[data-rl-mode]').value, favorite=d.querySelector('[data-rl-fav]').checked, ref=d.querySelector('[data-rl-ref]').value.trim().toLowerCase(), days=Number(d.querySelector('[data-rl-days]').value), oldest=d.querySelector('[data-rl-sort]').value==='oldest';
+    var matched=results.filter(({row,turn,mode})=>{
+      var f=row.f, hay=[turn.q,turn.preview,f.Title,f.ScriptureRef,mode].join(' ').toLowerCase();
+      return (!q||q.split(/\s+/).every(w=>hay.includes(w)))&&(!ref||String(f.ScriptureRef||'').toLowerCase().includes(ref))&&(!type||f.ChatType===type)&&(!modeFilter||mode===modeFilter)&&(!favorite||f.Pinned)&&(!days||turn.at>=Date.now()-days*86400000);
+    }).sort((a,b)=>(oldest?1:-1)*(a.turn.at-b.turn.at)||a.row.key.localeCompare(b.row.key)||a.turn.turnId.localeCompare(b.turn.turnId));
+    d.querySelector('[data-rl-count]').textContent=matched.length+' matching questions · '+results.length+' available'+(missing?' · '+missing+' of '+total+' cloud conversations need indexing':'')+(researchCacheLoaded?'':' · cloud catalog not yet loaded');
+    var list=d.querySelector('[data-rl-list]');list.replaceChildren();
+    matched.slice(0,researchLimit).forEach(r=>{
+      var f=r.row.f, card=researchEl('article',undefined,'rl-card');
+      var meta=researchEl('div',[f.ScriptureRef||'No Scripture reference',r.mode,f.Pinned?'★ Favorite':''].filter(Boolean).join(' · '),'rl-meta');
+      var question=researchEl('button',r.turn.q||'(Image or untitled question)','rl-question');question.type='button';question.onclick=()=>researchOpen(r);
+      card.append(meta,question,researchEl('div',r.turn.preview||'(No text preview)','rl-preview'));
+      var context=[f.Title,f.TargetList+(f.TargetRowId?' #'+f.TargetRowId:''),r.turn.at?new Date(r.turn.at).toLocaleDateString():''].filter(Boolean).join(' · ');
+      var foot=researchEl('div',undefined,'rl-foot');foot.append(researchEl('small',context),researchButton('Open answer',()=>researchOpen(r)));card.append(foot);list.append(card);
+    });
+    if(!matched.length)list.append(researchEl('p',missing?'No matching indexed questions yet. Indexing may reveal more.':'No matching research questions.'));
+    d.querySelector('[data-rl-more]').hidden=matched.length<=researchLimit;
+  }
+  async function researchCache(owner,read){
+    if(!historyDb||!owner)return;
+    try{
+      if(read){var saved=await historyTx('readonly',s=>s.get('research:'+owner));if(saved&&researchOwner===owner&&Array.isArray(saved.items)){researchRows=new Map(saved.items.map(i=>[i.fields.ThreadId,i]));researchCacheLoaded=true;}}
+      else await historyTx('readwrite',s=>s.put({key:'research:'+owner,items:Array.from(researchRows.values())}));
+    }catch(e){logSync('Research catalog cache: '+e.message);}
+  }
+  async function researchRefresh(interactive,catalogOnly){
+    if(!researchDialog)return;
+    if(researchBusy){researchPending=true;return;}
+    var run=++researchRun,owner=chatCloudOwner(chatCloudAccount())||'';
+    researchBusy=true;researchPending=false;
+    try{
+      if(owner!==researchOwner){researchOwner=owner;researchRows=new Map();researchCacheLoaded=false;await researchCache(owner,true);}
+      if(run!==researchRun)return;
+      researchRender();
+      if(navigator.onLine===false||(!owner&&!interactive)){researchStatus('Offline / signed out · showing available local or cached questions.');return;}
+      researchStatus('Loading lightweight SharePoint research catalog…');
+      var account=chatCloudAccount(),token=interactive?await getMsalToken():(await msalApp.acquireTokenSilent({scopes:GRAPH_SCOPES,account})).accessToken;
+      owner=chatCloudOwner(chatCloudAccount())||'';if(!owner)throw Error('Sign in to Microsoft first.');
+      if(owner!==researchOwner){researchOwner=owner;researchRows=new Map();researchCacheLoaded=false;}
+      var site=await resolveSiteId(token),list=await getListId(token,site,CHAT_CLOUD_LIST),root='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/'+list+'/items';
+      var select='Title,ThreadId,OwnerId,ChatType,Mode,TargetList,TargetRowId,ScriptureRef,Pinned,IsDeleted,MessageCount,LastMessageAt,ChatUpdatedAt,QAIndex_JSON';
+      var url=root+'?$expand=fields($select='+select+')&$top=100&$filter='+encodeURIComponent("fields/OwnerId eq '"+owner.replace(/'/g,"''")+"'");
+      var records=new Map();
+      do{
+        var data=await chatCloudRequest(url,token);
+        if(run!==researchRun||owner!==chatCloudOwner(chatCloudAccount()))return;
+        for(var item of data.value||[]){var f=item.fields||{};if(f.OwnerId===owner&&['AskNotes','AIVerse'].includes(f.ChatType)&&f.ThreadId&&catalogId(item,owner))records.set(f.ThreadId,item);}
+        url=data['@odata.nextLink'];
+      }while(url);
+      researchRows=records;researchCacheLoaded=true;await researchCache(owner,false);researchRender();
+      var todo=Array.from(records.values()).filter(i=>!i.fields.IsDeleted&&Number(i.fields.MessageCount)>0&&!parseQaIndex(i.fields)),failed=0,done=0;
+      for(var item of (catalogOnly?[]:todo)){
+        if(run!==researchRun||!researchDialog||owner!==chatCloudOwner(chatCloudAccount()))break;
+        if(researchDialog.querySelector('[data-rl-pause]').checked)break;
+        researchStatus('Indexing '+(done+failed+1)+' of '+todo.length+' older conversations · full messages are read one at a time.');
+        try{
+          var full=await cloudFull(root,item,token,owner), f=full.fields;
+          if(run!==researchRun||owner!==chatCloudOwner(chatCloudAccount()))break;
+          if(f.IsDeleted){researchRows.set(f.ThreadId,{id:full.id,fields:{ThreadId:f.ThreadId,OwnerId:f.OwnerId,IsDeleted:true}});done++;continue;}
+          if(!parseQaIndex(f)){
+            var p=chatCloudRead(full),etag=catalogEtag(full);
+            if(!etag)throw Error('Missing version tag; retry.');
+            var index=makeQaIndex(p,f.ChatUpdatedAt);
+            await chatCloudRequest(root+'/'+full.id+'/fields',token,{method:'PATCH',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify({QAIndex_JSON:index})});
+            f.QAIndex_JSON=index;
+            if(!parseQaIndex(f))throw Error('Preview metadata mismatch; retry after history sync.');
+          }
+          // Never retain full thread/images in the lightweight catalog.
+          var compact={id:full.id,eTag:catalogEtag(full),fields:{}};
+          for(var name of select.split(','))compact.fields[name]=f[name];
+          researchRows.set(f.ThreadId,compact);done++;
+        }catch(e){failed++;logSync('Research index: '+e.message);}
+        if(run!==researchRun||owner!==chatCloudOwner(chatCloudAccount()))break;
+        researchRender();
+        if((done+failed)%5===0){await researchCache(owner,false);await new Promise(r=>setTimeout(r,300));}
+      }
+      if(run!==researchRun||owner!==chatCloudOwner(chatCloudAccount()))return;
+      await researchCache(owner,false);researchRender();
+      researchStatus(catalogOnly&&todo.length?todo.length+' conversations need indexing · select Refresh / Retry.':failed?failed+' older conversations could not be indexed. Retry to refresh; original history is unchanged.':done<todo.length?'Indexing paused · uncheck Pause indexing and select Refresh.':'Research catalog up to date · search covers question text and answer previews.');
+    }catch(e){if(run===researchRun)researchStatus('Catalog unavailable · '+e.message+' · showing available cached/local research.');}
+    finally{researchBusy=false;if(researchPending&&researchDialog){researchPending=false;setTimeout(()=>researchRefresh(false,true),300);}}
+  }
+  async function researchOpen(r){
+    var d=researchDialog;if(!d)return;
+    var detail=d.querySelector('[data-rl-detail]');detail.hidden=false;detail.replaceChildren(researchEl('p','Loading full answer…'));
+    var request=++researchDetailRun;
+    try{
+      var owner=chatCloudOwner(chatCloudAccount())||'', row=r.row, kind=row.f.ChatType==='AIVerse'?'verse':'ask', s=historyRows(kind).find(x=>researchKey(x,kind,owner)===row.key), p;
+      if(s&&!s._deleted&&!s._stub&&(researchLocalChanged(s)||!row.item||navigator.onLine===false))p=historySnapshot(s);
+      else if(row.item&&owner&&navigator.onLine!==false){
+        var token=await getMsalToken(),site=await resolveSiteId(token),list=await getListId(token,site,CHAT_CLOUD_LIST),root='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/'+list+'/items';
+        if(owner!==chatCloudOwner(chatCloudAccount()))throw Error('Microsoft account changed.');
+        var full=await cloudFull(root,row.item,token,owner);
+        if(full.fields.IsDeleted){researchRows.set(row.key,{id:full.id,fields:{ThreadId:row.key,OwnerId:owner,IsDeleted:true}});researchRender();throw Error('This conversation was deleted.');}
+        p=chatCloudRead(full);
+      }else if(s&&!s._stub&&!s._deleted)p=historySnapshot(s);
+      else throw Error('Full answer not cached. Connect to SharePoint to open it.');
+      if(request!==researchDetailRun||researchDialog!==d)return;
+      var turn=p.messages.find(m=>m.id===r.turn.turnId);
+      if(!turn){researchRefresh(false);throw Error('This question no longer exists in the conversation.');}
+      detail.replaceChildren();
+      var bar=researchEl('div',undefined,'rl-foot');bar.append(researchEl('strong',p.title),researchButton('Close answer',()=>{detail.hidden=true;researchDetailRun++;}));detail.append(bar,researchEl('h3',turn.q));
+      var answer=researchEl('article',undefined,'rl-answer');answer.innerHTML=turn.isPreRenderedHtml?chatSafeHtml(turn.a):mdToHtml(turn.a);detail.append(answer);
+      if((turn.imageCount||turn.omittedInlineImages)&&!(turn.imgs||[]).length&&!/<img\b/i.test(turn.a||''))detail.append(researchEl('small','Image not available in this older saved conversation.'));
+      for(var img of (turn.imgs||[]).filter(chatSafeImage)){var im=researchEl('img');im.src=img;im.alt='Question attachment';answer.prepend(im);}
+      var actions=researchEl('div',undefined,'rl-actions');actions.append(researchButton('Copy answer',()=>copyRich(answer.innerHTML,researchPlain(turn.a,turn.isPreRenderedHtml))),researchButton('Copy Q&A',()=>copyRich('<h3>'+esc(turn.q)+'</h3>'+answer.innerHTML,turn.q+'\n\n'+researchPlain(turn.a,turn.isPreRenderedHtml))),researchButton('Open full conversation / Continue research',()=>researchContinue(kind,p.id,row.key,turn.id)));detail.append(actions);detail.scrollIntoView({block:'nearest'});
+    }catch(e){if(request===researchDetailRun&&researchDialog===d)detail.replaceChildren(researchEl('p',e.message),researchButton('Close answer',()=>{detail.hidden=true;}));}
+  }
+  var researchDetailRun=0;
+  async function researchContinue(kind,id,key,turnId){
+    if(verseWorkspaceBusy||$('askBtn').disabled){toast('Wait for the active study request to finish.');return;}
+    var owner=chatCloudOwner(chatCloudAccount())||'',s=historyRows(kind).find(x=>x.id===id&&researchKey(x,kind,owner)===key);
+    if(!s||s._stub||(!chatCloudDirty(s)&&navigator.onLine!==false)){await syncChatCloud(false);s=historyRows(kind).find(x=>x.id===id&&researchKey(x,kind,owner)===key);}
+    if(!s||s._deleted){toast('Conversation not available. Sync history and retry.');return;}
+    s=await ensureChatLoaded(s);if(!s||!(s.messages||[]).some(m=>m.id===turnId)){toast('Question no longer available. Refresh the library.');return;}
+    if(!researchDialog)return;researchDialog.close();
+    if(kind==='verse'){await openVerseWorkspace(null,s);var root=verseWorkspaceDialog&&verseWorkspaceDialog.querySelector('#csAnswer');if(root)researchHighlight(root,turnId);}
+    else{if(!closeVerseWorkspace())return;currentSessionId=s.id;if(!helpDlg.open)helpDlg.showModal();showHelpTab('ask');researchHighlight($('askThread'),turnId);}
+  }
+  function researchHighlight(root,id){var el=Array.from(root.querySelectorAll('[data-research-turn]')).find(x=>x.dataset.researchTurn===id);if(el){el.classList.add('rl-highlight');setTimeout(()=>el.scrollIntoView({block:'center'}),100);}}
+  function openResearchLibrary(){
+    if(researchDialog&&researchDialog.open)return;
+    var d=document.createElement('dialog');d.className='help research-library';d.setAttribute('aria-label','Research Library');researchDialog=d;researchLimit=20;
+    d.innerHTML='<div class="dlg-h"><h2 style="margin:0;font-family:var(--serif);font-size:20px">Research Library</h2><button class="btn sm" data-rl-close>Back to study</button></div><div class="rl-body"><div class="rl-controls"><input data-rl-search aria-label="Search research" placeholder="Search questions, Scripture, titles or answer previews…"><select data-rl-type aria-label="Workspace"><option value="">All workspaces</option><option>AskNotes</option><option>AIVerse</option></select><select data-rl-mode aria-label="Research type"><option value="">All types</option><option>Sermon</option><option>Devotional</option><option>Book</option><option>Verse</option><option>Chapter</option></select><input data-rl-ref aria-label="Scripture reference filter" placeholder="Scripture reference"><select data-rl-days aria-label="Date range"><option value="0">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="365">Last year</option></select><select data-rl-sort aria-label="Sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><label><input type="checkbox" data-rl-fav> Favorites only</label><button class="btn sm" data-rl-refresh>↻ Refresh / Retry</button><label><input type="checkbox" data-rl-pause> Pause indexing</label></div><small data-rl-status role="status"></small><small data-rl-count></small><section data-rl-detail class="rl-detail" hidden></section><div data-rl-list class="rl-list"></div><button class="btn sm" data-rl-more>Load 20 more</button></div>';
+    d.querySelector('[data-rl-type]').options[1].textContent='Ask Notes';d.querySelector('[data-rl-type]').options[1].value='AskNotes';d.querySelector('[data-rl-type]').options[2].textContent='AI Verses';d.querySelector('[data-rl-type]').options[2].value='AIVerse';
+    d.querySelector('[data-rl-close]').onclick=()=>d.close();
+    d.querySelector('[data-rl-refresh]').onclick=()=>researchRefresh(true);
+    d.querySelector('[data-rl-more]').onclick=()=>{researchLimit+=20;researchRender();};
+    d.querySelectorAll('[data-rl-search],[data-rl-type],[data-rl-mode],[data-rl-ref],[data-rl-days],[data-rl-sort],[data-rl-fav]').forEach(e=>e.addEventListener('input',()=>{researchLimit=20;researchRender();}));
+    d.addEventListener('close',()=>{researchRun++;researchDetailRun++;researchDialog=null;d.remove();});
+    document.body.append(d);d.showModal();researchRender();researchRefresh(false);
+  }
+
   $('chatCloudSyncBtn').addEventListener('click',function(){syncChatCloud(true);});
   window.addEventListener('online',function(){chatCloudSchedule(200);});
   window.addEventListener('focus',function(){chatCloudSchedule(800);});
@@ -6407,7 +6668,7 @@ if (pipelineErrors.length) {
 
  msgs.forEach(function(x){
       var mImgs = x.imgs || (x.img ? [x.img] : []);
-      add('q-pill', x.q, false, mImgs);
+      add('q-pill', x.q, false, mImgs).dataset.researchTurn=x.id||'';
 
       if((x.imageCount||x.omittedInlineImages)&&!mImgs.length&&!/<img\b/i.test(x.a||'')){var note=document.createElement('small');note.textContent='Image not available in this older saved thread.';note.style.color='var(--muted)';th.appendChild(note);}
       var aEl;
@@ -6453,6 +6714,7 @@ if (pipelineErrors.length) {
 
   $('tabAsk').addEventListener('click', function(){ showHelpTab('ask'); });
   $('tabHow').addEventListener('click', function(){ showHelpTab('how'); });
+  $('tabResearch').addEventListener('click',openResearchLibrary);
   $('tabVerses').addEventListener('click', function(){ openVerseWorkspace(); });
   $('aiVerseBtn').addEventListener('click', function(){ openVerseWorkspace(); });
 
@@ -7373,7 +7635,7 @@ if (pipelineErrors.length) {
     dlg.showModal();chatCloudSchedule(200);
   }
   function verseShell(body){
-    return '<div class="vs-head"><strong style="font-family:var(--serif);font-size:20px">Study Assistant &amp; Guide</strong><button class="btn sm" data-vs-close>Close</button></div><div class="tabs" role="tablist" aria-label="Study tools"><button type="button" data-vs-ask role="tab" aria-selected="false">💬 Ask Notes</button><button type="button" role="tab" aria-selected="true">📖 AI Verses</button><button type="button" data-vs-guide role="tab" aria-selected="false">📖 App Guide</button></div><div class="vs-layout"><aside class="vs-sidebar"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong class="sidebar-hdr">Saved studies</strong><button class="btn sm" data-vs-new>+ New</button></div><div style="display:flex;align-items:center;gap:6px;margin:6px 0"><button class="btn sm" data-vs-sync type="button">↻ Sync</button><small data-vs-sync-status role="status" style="overflow-wrap:anywhere"></small></div><div data-vs-history style="display:grid;gap:6px;margin-top:10px"></div></aside><main class="vs-main"><form class="vs-reference"><input aria-label="Scripture reference" placeholder="e.g. Romans 8:28 or John 15:1-5" required><button class="btn primary" type="submit">Load passage</button></form><div data-vs-content>'+body+'</div></main></div>';
+    return '<div class="vs-head"><strong style="font-family:var(--serif);font-size:20px">Study Assistant &amp; Guide</strong><button class="btn sm" data-vs-close>Close</button></div><div class="tabs" role="tablist" aria-label="Study tools"><button type="button" data-vs-ask role="tab" aria-selected="false">💬 Ask Notes</button><button type="button" role="tab" aria-selected="true">📖 AI Verses</button><button type="button" data-vs-research>📚 Research Library</button><button type="button" data-vs-guide role="tab" aria-selected="false">📖 App Guide</button></div><div class="vs-layout"><aside class="vs-sidebar"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong class="sidebar-hdr">Saved studies</strong><button class="btn sm" data-vs-new>+ New</button></div><div style="display:flex;align-items:center;gap:6px;margin:6px 0"><button class="btn sm" data-vs-sync type="button">↻ Sync</button><small data-vs-sync-status role="status" style="overflow-wrap:anywhere"></small></div><div data-vs-history style="display:grid;gap:6px;margin-top:10px"></div></aside><main class="vs-main"><form class="vs-reference"><input aria-label="Scripture reference" placeholder="e.g. Romans 8:28 or John 15:1-5" required><button class="btn primary" type="submit">Load passage</button></form><div data-vs-content>'+body+'</div></main></div>';
   }
   function bindVerseShell(dlg,reference,activeId){
     const form=dlg.querySelector('.vs-reference'), input=form.querySelector('input');
@@ -7383,6 +7645,7 @@ if (pipelineErrors.length) {
     dlg.querySelector('[data-vs-sync]').onclick=()=>syncChatCloud(true);
     dlg.querySelector('[data-vs-sync-status]').textContent=chatCloudStatus;
     dlg.querySelector('[data-vs-close]').onclick=()=>closeVerseWorkspace();
+    dlg.querySelector('[data-vs-research]').onclick=openResearchLibrary;
     dlg.addEventListener('cancel',e=>{e.preventDefault();closeVerseWorkspace();});
     ['ask','guide'].forEach(tab=>dlg.querySelector('[data-vs-'+tab+']').onclick=()=>{
       if(closeVerseWorkspace()){helpDlg.showModal();showHelpTab(tab==='ask'?'ask':'how');}
@@ -7481,7 +7744,7 @@ if (pipelineErrors.length) {
     }
     function renderThread(){
       const root=el('csAnswer');root.replaceChildren();
-      messages.forEach(m=>{const q=document.createElement('div');q.className='vs-message vs-question';q.textContent=m.q;const a=document.createElement('div');a.className='vs-message';a.innerHTML=mdToHtml(m.a||'');root.append(q,a);});
+      messages.forEach(m=>{const q=document.createElement('div');q.className='vs-message vs-question';q.dataset.researchTurn=m.id||'';q.textContent=m.q;const a=document.createElement('div');a.className='vs-message';a.innerHTML=mdToHtml(m.a||'');root.append(q,a);});
       const last=messages[messages.length-1];answerHtml=last?'<h3>'+esc(last.q)+'</h3>'+mdToHtml(last.a||''):'';
     }
     function threadHtml(){return messages.map(m=>'<h3>'+esc(m.q)+'</h3>'+mdToHtml(m.a||'')).join('<hr>');}
