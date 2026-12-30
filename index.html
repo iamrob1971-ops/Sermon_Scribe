@@ -1666,6 +1666,35 @@ var SITE_PATH = "/sites/Bible_App";
   verseHoverCard.setAttribute('role', 'dialog');
   verseHoverCard.setAttribute('aria-label', 'Scripture translation preview');
   document.body.appendChild(verseHoverCard);
+  // Modal dialogs use the browser top layer. Move live Scripture cards into
+  // the active study dialog so they remain interactive, including nested dialogs.
+  var studyOverlayStack=[];
+  function studyOverlayHost(){
+    studyOverlayStack=studyOverlayStack.filter(d=>d.open&&d.isConnected);
+    return studyOverlayStack.at(-1)||document.body;
+  }
+  function syncStudyScriptureCards(){
+    var host=studyOverlayHost();
+    if(verseHoverCard.parentNode!==host){hideVerseHover();host.appendChild(verseHoverCard);}
+    pinnedVerseCards.forEach(item=>{
+      if(item.card.parentNode!==host)host.appendChild(item.card);
+      item.position=clampPinnedVerse(item.card,item.position.left,item.position.top);
+    });
+  }
+  function showStudyDialog(d){
+    if(d.open)return;
+    if(d.showModal)d.showModal();else d.setAttribute('open','');
+    studyOverlayStack=studyOverlayStack.filter(x=>x!==d);studyOverlayStack.push(d);
+    if(!d._scriptureCloseBound){d._scriptureCloseBound=true;d.addEventListener('close',syncStudyScriptureCards);}
+    syncStudyScriptureCards();
+  }
+  function cleanScriptureMentions(container){
+    container.querySelectorAll('.scripture-mention').forEach(n=>n.replaceWith(document.createTextNode(n.textContent)));
+    container.normalize();
+  }
+  function scriptureDisplayHtml(container){
+    var clone=container.cloneNode(true);cleanScriptureMentions(clone);return clone.innerHTML;
+  }
 
   function parseBibleReference(referenceString) {
     var ref = String(referenceString || '').replace(/\s+/g, ' ').trim();
@@ -1769,7 +1798,7 @@ var SITE_PATH = "/sites/Bible_App";
     var node;
     while ((node = walker.nextNode()) !== null && textNodes.length < 4000) {
       if (!node.parentElement || node.parentElement.closest(
-        'a,code,pre,script,style,.scripture-mention')) continue;
+        'a,button,textarea,input,select,code,pre,script,style,.scripture-mention')) continue;
       if (node.nodeValue && findRefs(node.nodeValue).length) textNodes.push(node);
     }
     textNodes.forEach(function(textNode) {
@@ -1777,11 +1806,13 @@ var SITE_PATH = "/sites/Bible_App";
       var match, last = 0;
       refRe.lastIndex = 0;
       while ((match = refRe.exec(raw))) {
+        var lookup=match[0].replace(/\s?[:.]\s?/,':').replace(/\s+/g,' ');
+        try{parseBibleReference(lookup);}catch(e){continue;}
         fragment.appendChild(document.createTextNode(raw.slice(last, match.index)));
         var span = document.createElement('span');
         span.className = 'scripture-mention';
         span.tabIndex = 0;
-        span.dataset.scriptureRef = match[0];
+        span.dataset.scriptureRef = lookup;
         span.textContent = match[0];
         fragment.appendChild(span);
         last = refRe.lastIndex;
@@ -1899,6 +1930,7 @@ var SITE_PATH = "/sites/Bible_App";
     var reference = target.dataset.scriptureRef ||
       (target.matches('.ribbon .chip') ? target.textContent.trim() : '');
     if (!reference) return;
+    syncStudyScriptureCards();
     clearTimeout(verseHoverTimer);
     clearVerseHoverHideTimer();
     if (verseHoverReference === reference && verseHoverCard.style.display === 'block') {
@@ -1980,7 +2012,7 @@ var SITE_PATH = "/sites/Bible_App";
     var pin=card.querySelector('.verse-pin');
     pin.textContent='📌 Unpin';pin.title='Remove this pinned card';
     pin.setAttribute('aria-pressed','true');
-    document.body.appendChild(card);
+    studyOverlayHost().appendChild(card);
     var pos=initialPinnedPosition(card,origin);
     var item={card:card,reference:reference,position:pos};
     pinnedVerseCards.push(item);
@@ -2050,34 +2082,34 @@ var SITE_PATH = "/sites/Bible_App";
 
   document.addEventListener('pointerover', function(event) {
     var target = event.target && event.target.closest &&
-      event.target.closest('.ribbon .chip, #out .scripture-mention');
+      event.target.closest('.ribbon .chip, .scripture-mention');
     if (!target || (event.relatedTarget && target.contains(event.relatedTarget))) return;
     startVerseHover(target);
   });
   document.addEventListener('pointerout', function(event) {
     var target = event.target && event.target.closest &&
-      event.target.closest('.ribbon .chip, #out .scripture-mention');
+      event.target.closest('.ribbon .chip, .scripture-mention');
     if (target && (!event.relatedTarget || !target.contains(event.relatedTarget))) {
       scheduleVerseHoverHide();
     }
   });
   document.addEventListener('focusin', function(event) {
     if (event.target && event.target.matches &&
-        event.target.matches('.ribbon .chip, #out .scripture-mention')) {
+        event.target.matches('.ribbon .chip, .scripture-mention')) {
       startVerseHover(event.target);
     }
   });
   document.addEventListener('focusout', function(event) {
     if (event.target && event.target.matches &&
-        event.target.matches('.ribbon .chip, #out .scripture-mention')) {
+        event.target.matches('.ribbon .chip, .scripture-mention')) {
       scheduleVerseHoverHide();
     }
   });
   document.addEventListener('keydown', function(event) {
     if (event.key !== 'Escape') return;
-    if(verseHoverCard.style.display==='block'){hideVerseHover();return;}
+    if(verseHoverCard.style.display==='block'){event.preventDefault();hideVerseHover();return;}
     var focused=pinnedVerseCards.find(function(item){return item.card.contains(document.activeElement);});
-    if(focused)focused.close();
+    if(focused){event.preventDefault();focused.close();}
   });
   window.addEventListener('scroll', function(event) {
     // Scrolling the long Scripture text inside the card must not close it.
@@ -5703,7 +5735,7 @@ if (pipelineErrors.length) {
     }).catch(function(e){logSync('Chat history local write: '+e.message);toast('Could not save history locally. Keep Scribe open until sync completes.');return false;});
     return historyWrites;
   }
-  function chatHasContent(s,kind){return !!(s._cloud||s._deleted||s.pinned||(s.messages||[]).length||(kind==='verse'&&(s.dirty||Object.values(s.draft||{}).some(Boolean)||s.question||s.targetId)));}
+  function chatHasContent(s,kind){return !!(s._cloud||s._deleted||s.pinned||(s.messages||[]).length||(kind==='verse'&&(s.dirty||Object.values(s.draft||{}).some(Boolean)||s.question||s.targetId||s.instructionOverride||s.instructionFocus||(s.presetId&&s.presetId!==(s.options?.studyScope==='chapter'?'bible-chapter-deep-dive':'bible-verse-deep-dive')))));}
   function chatKind(s){return s._kind==='verse'?'verse':'ask';}
   function chatTime(s){return Number(s.updatedAt)||Number(s.createdAt)||0;}
   function chatThreadId(kind,owner,id){return (kind==='verse'?'verse:':'ask:')+owner+':'+id;}
@@ -5734,7 +5766,8 @@ if (pipelineErrors.length) {
     return {version:1,id:s.id,title:String(s.title||s.ref||'Scripture study'),mode:s.options&&s.options.studyScope==='chapter'?'chapter':'verse',
       targetList:'Resources',targetRowId:String(s.targetId||''),scriptureRef:String(s.ref||''),createdAt:Number(s.createdAt)||Number(s.updatedAt)||0,
       pinned:!!s.pinned,deleted:!!s._deleted,messages:historyMessages(s),study:{options:s.options||{},presetId:s.presetId||'',draft:s.draft||{},baseline:s.baseline||{},
-      dirty:!!s.dirty,question:s.question||'',selectedText:s.selectedText||''}};
+      dirty:!!s.dirty,question:s.question||'',selectedText:s.selectedText||'',
+      ...(s.instructionOverride?{instructionOverride:s.instructionOverride}:{}),...(s.instructionFocus?{instructionFocus:s.instructionFocus}:{})}};
   }
   function historySnapshot(s){return chatKind(s)==='verse'?verseCloudSnapshot(s):chatCloudSnapshot(s);}
   function chatCloudAccount(){
@@ -5800,7 +5833,7 @@ if (pipelineErrors.length) {
     });
     Object.assign(s,{id:p.id,title:p.title,mode:p.mode,targetList:p.targetList,targetRowId:p.targetRowId,
       scriptureRef:p.scriptureRef,createdAt:p.createdAt,pinned:p.pinned,_deleted:p.deleted,messages:turns,_stub:false});
-    if(p.study){Object.assign(s,{options:p.study.options,presetId:p.study.presetId,draft:p.study.draft||{},baseline:p.study.baseline||{},dirty:!!p.study.dirty,question:p.study.question||'',selectedText:p.study.selectedText||'',_kind:'verse',ref:p.scriptureRef,targetId:p.targetRowId});}
+    if(p.study){Object.assign(s,{options:p.study.options,presetId:p.study.presetId,draft:p.study.draft||{},baseline:p.study.baseline||{},dirty:!!p.study.dirty,question:p.study.question||'',selectedText:p.study.selectedText||'',instructionOverride:String(p.study.instructionOverride||''),instructionFocus:String(p.study.instructionFocus||''),_kind:'verse',ref:p.scriptureRef,targetId:p.targetRowId});}
   }
   function chatCloudDirty(s){
     var b=s._cloud&&s._cloud.base;
@@ -5898,7 +5931,7 @@ if (pipelineErrors.length) {
   }
   async function syncChatCloud(interactive){
     if(chatCloudRunning){chatCloudAgain=true;return;}
-    if(chatHydrating||$('askBtn').disabled||verseWorkspaceBusy||(document.activeElement&&(document.activeElement.isContentEditable||['chatSessionTitle','chatTargetRowId','csQuestion'].includes(document.activeElement.id)))){
+    if(chatHydrating||$('askBtn').disabled||verseWorkspaceBusy||(document.activeElement&&(document.activeElement.isContentEditable||['chatSessionTitle','chatTargetRowId','csQuestion','csInstructionText','csInstructionFocus'].includes(document.activeElement.id)))){
       if(interactive)chatCloudSetStatus('Finish editing first; sync will retry.');
       chatCloudSchedule(3000);return;
     }
@@ -6163,7 +6196,7 @@ if (pipelineErrors.length) {
       var question=researchEl('button',r.turn.q||'(Image or untitled question)','rl-question');question.type='button';question.title=RESEARCH_TIPS['Open answer'];question.onclick=()=>researchOpen(r);
       card.append(meta,question,researchEl('div',r.turn.preview||'(No text preview)','rl-preview'));
       var context=[f.Title,f.TargetList+(f.TargetRowId?' #'+f.TargetRowId:''),r.turn.at?new Date(r.turn.at).toLocaleDateString():''].filter(Boolean).join(' · ');
-      var foot=researchEl('div',undefined,'rl-foot');foot.append(researchEl('small',context),researchButton('Open answer',()=>researchOpen(r)));card.append(foot);list.append(card);
+      var foot=researchEl('div',undefined,'rl-foot');foot.append(researchEl('small',context),researchButton('Open answer',()=>researchOpen(r)));card.append(foot);list.append(card);decorateScriptureReferences(meta);decorateScriptureReferences(card.querySelector('.rl-preview'));
     });
     if(!matched.length)list.append(researchEl('p',missing?'No matching indexed questions yet. Indexing may reveal more.':'No matching research questions.'));
     d.querySelector('[data-rl-more]').hidden=matched.length<=researchLimit;
@@ -6252,10 +6285,10 @@ if (pipelineErrors.length) {
       if(!turn){researchRefresh(false);throw Error('This question no longer exists in the conversation.');}
       detail.replaceChildren();
       var bar=researchEl('div',undefined,'rl-foot');bar.append(researchEl('strong',p.title),researchButton('Close answer',()=>{detail.hidden=true;researchDetailRun++;}));detail.append(bar,researchEl('h3',turn.q));
-      var answer=researchEl('article',undefined,'rl-answer');answer.innerHTML=turn.isPreRenderedHtml?chatSafeHtml(turn.a):mdToHtml(turn.a);detail.append(answer);
+      var answer=researchEl('article',undefined,'rl-answer');answer.innerHTML=turn.isPreRenderedHtml?chatSafeHtml(turn.a):mdToHtml(turn.a);detail.append(answer);decorateScriptureReferences(detail.querySelector('h3'));decorateScriptureReferences(answer);
       if((turn.imageCount||turn.omittedInlineImages)&&!(turn.imgs||[]).length&&!/<img\b/i.test(turn.a||''))detail.append(researchEl('small','Image not available in this older saved conversation.'));
       for(var img of (turn.imgs||[]).filter(chatSafeImage)){var im=researchEl('img');im.src=img;im.alt='Question attachment';answer.prepend(im);}
-      var actions=researchEl('div',undefined,'rl-actions');actions.append(researchButton('Copy answer',()=>copyRich(answer.innerHTML,researchPlain(turn.a,turn.isPreRenderedHtml))),researchButton('Copy Q&A',()=>copyRich('<h3>'+esc(turn.q)+'</h3>'+answer.innerHTML,turn.q+'\n\n'+researchPlain(turn.a,turn.isPreRenderedHtml))),researchButton('Open full conversation / Continue research',()=>researchContinue(kind,p.id,row.key,turn.id)),researchButton('Create Research from Q&A',()=>openResearchEditor(researchSeed(p,turn))));detail.append(actions);detail.scrollIntoView({block:'nearest'});
+      var actions=researchEl('div',undefined,'rl-actions');actions.append(researchButton('Copy answer',()=>copyRich(scriptureDisplayHtml(answer),researchPlain(turn.a,turn.isPreRenderedHtml))),researchButton('Copy Q&A',()=>copyRich('<h3>'+esc(turn.q)+'</h3>'+scriptureDisplayHtml(answer),turn.q+'\n\n'+researchPlain(turn.a,turn.isPreRenderedHtml))),researchButton('Open full conversation / Continue research',()=>researchContinue(kind,p.id,row.key,turn.id)),researchButton('Create Research from Q&A',()=>openResearchEditor(researchSeed(p,turn))));detail.append(actions);detail.scrollIntoView({block:'nearest'});
     }catch(e){if(request===researchDetailRun&&researchDialog===d)detail.replaceChildren(researchEl('p',e.message),researchButton('Close answer',()=>{detail.hidden=true;}));}
   }
   var researchDetailRun=0;
@@ -6267,7 +6300,7 @@ if (pipelineErrors.length) {
     s=await ensureChatLoaded(s);if(!s||!(s.messages||[]).some(m=>m.id===turnId)){toast('Question no longer available. Refresh the library.');return;}
     if(!researchDialog)return;researchDialog.close();
     if(kind==='verse'){await openVerseWorkspace(null,s);var root=verseWorkspaceDialog&&verseWorkspaceDialog.querySelector('#csAnswer');if(root)researchHighlight(root,turnId);}
-    else{if(!closeVerseWorkspace())return;currentSessionId=s.id;if(!helpDlg.open)helpDlg.showModal();showHelpTab('ask');researchHighlight($('askThread'),turnId);}
+    else{if(!closeVerseWorkspace())return;currentSessionId=s.id;if(!helpDlg.open)showStudyDialog(helpDlg);showHelpTab('ask');researchHighlight($('askThread'),turnId);}
   }
   function researchHighlight(root,id){var el=Array.from(root.querySelectorAll('[data-research-turn]')).find(x=>x.dataset.researchTurn===id);if(el){el.classList.add('rl-highlight');setTimeout(()=>el.scrollIntoView({block:'center'}),100);}}
   function openResearchLibrary(){
@@ -6294,7 +6327,7 @@ if (pipelineErrors.length) {
     d.querySelector('[data-rl-more]').onclick=()=>{researchLimit+=20;researchRender();};
     d.querySelectorAll('[data-rl-search],[data-rl-type],[data-rl-mode],[data-rl-ref],[data-rl-days],[data-rl-sort],[data-rl-fav]').forEach(e=>e.addEventListener('input',()=>{researchLimit=20;researchRender();}));
     d.addEventListener('close',()=>{researchRun++;researchDetailRun++;researchDialog=null;d.remove();});
-    document.body.append(d);d.showModal();researchRender();researchRefresh(false);
+    document.body.append(d);showStudyDialog(d);researchRender();researchRefresh(false);
   }
 
   /* Phase 2A: independent, explicitly published Resources/Research studies. */
@@ -6381,7 +6414,7 @@ if (pipelineErrors.length) {
     if(researchEditor){
       if(!researchEditor.canOpen()){toast('Research editor belongs to the previous Microsoft account. Sign back into that account or refresh the app.');return;}
       if(seed&&!researchEditor.start(seed))return;
-      if(!researchEditor.dialog.open)researchEditor.dialog.showModal();
+      if(!researchEditor.dialog.open)showStudyDialog(researchEditor.dialog);
       return;
     }
     var d=document.createElement('dialog');d.className='help research-editor';d.setAttribute('aria-label','Published Research editor');
@@ -6514,7 +6547,7 @@ if (pipelineErrors.length) {
     q('[data-re-copy]').onclick=()=>studyClipboard(fullHtml()).then(()=>status('Research copied.')).catch(e=>status(e.message));
     q('[data-re-email]').onclick=()=>studyEmail(fullHtml(),field('Title').value||'Research study').catch(e=>status(e.message));
     window.addEventListener('beforeunload',e=>{if(dirty()||pendingId){e.preventDefault();e.returnValue='';}});
-    researchEditor={dialog:d,start,canOpen:()=>!editorOwner||!chatCloudOwner(chatCloudAccount())||editorOwner===chatCloudOwner(chatCloudAccount())};document.body.append(d);start(seed,true);renderCatalog();d.showModal();
+    researchEditor={dialog:d,start,canOpen:()=>!editorOwner||!chatCloudOwner(chatCloudAccount())||editorOwner===chatCloudOwner(chatCloudAccount())};document.body.append(d);start(seed,true);renderCatalog();showStudyDialog(d);
   }
   function researchSeed(p,turn){
     var ref='';try{ref=researchAnchor(p.scriptureRef).ScriptureRef;}catch(e){}
@@ -6915,6 +6948,7 @@ if (pipelineErrors.length) {
       else bodySpan.textContent = text;
       d.appendChild(bodySpan);
       th.appendChild(d);
+      decorateScriptureReferences(bodySpan);
       return d;
     };
 
@@ -6963,9 +6997,13 @@ if (pipelineErrors.length) {
       // MAKE RESPONSE BUBBLE DIRECTLY EDITABLE
       aEl.contentEditable = "true";
       aEl.spellcheck = true;
-      aEl.title = "✏️ Click anywhere to edit this response or add your notes before saving";
+      aEl.title = "✏️ Click to edit; hover underlined Scripture to preview or pin.";
+      aEl.addEventListener('focusout',function(e){
+        if(e.relatedTarget&&aEl.contains(e.relatedTarget))return;
+        cleanScriptureMentions(aEl);decorateScriptureReferences(aEl);
+      });
       aEl.addEventListener('input', function(){
-        x.a = this.innerHTML;
+        x.a = scriptureDisplayHtml(this);
         x.isPreRenderedHtml = true;activeSession.updatedAt=Date.now();
         sessionsSave();
         if (typeof updateChatPayloadMeter === 'function') updateChatPayloadMeter();
@@ -7001,12 +7039,12 @@ if (pipelineErrors.length) {
   $('aiVerseBtn').addEventListener('click', function(){ openVerseWorkspace(); });
 
   $('helpBtn').addEventListener('click', function(){
-    if(helpDlg.showModal) helpDlg.showModal(); else helpDlg.setAttribute('open', '');
+    showStudyDialog(helpDlg);
     showHelpTab('ask');
   });
 
   $('askNotesBtn').addEventListener('click', function(){
-    if(helpDlg.showModal) helpDlg.showModal(); else helpDlg.setAttribute('open', '');
+    showStudyDialog(helpDlg);
     showHelpTab('ask');
   });
 
@@ -7625,8 +7663,7 @@ if (pipelineErrors.length) {
       sessionsSave();
 
       if (!helpDlg.open) {
-        if (helpDlg.showModal) helpDlg.showModal();
-        else helpDlg.setAttribute('open', '');
+        showStudyDialog(helpDlg);
       }
       showHelpTab('ask');
       syncActiveSessionHeader();
@@ -7668,8 +7705,7 @@ if (pipelineErrors.length) {
       logSync('❌ Interactive chat launch failed: ' + e.message);
       try {
         if (!helpDlg.open) {
-          if (helpDlg.showModal) helpDlg.showModal();
-          else helpDlg.setAttribute('open', '');
+          showStudyDialog(helpDlg);
         }
         showHelpTab('ask');
         if (q) $('askQ').value = q;
@@ -7821,8 +7857,7 @@ if (pipelineErrors.length) {
       currentSessionId = session.id;
       sessionsSave();
       if (!helpDlg.open) {
-        if (helpDlg.showModal) helpDlg.showModal();
-        else helpDlg.setAttribute('open','');
+        showStudyDialog(helpDlg);
       }
       showHelpTab('ask');
       var q = String(question || '').trim();
@@ -7895,7 +7930,7 @@ if (pipelineErrors.length) {
   function passageId(opts){return [opts.studyScope,Number(opts.bookNum),Number(opts.chapter),Number(opts.startKey)||0,Number(opts.endKey)||Number(opts.startKey)||0].join(':');}
   function closeVerseWorkspace(){
     if(verseWorkspaceBusy){toast('Wait for the current study request to finish.');return false;}
-    if(verseWorkspaceDialog){verseWorkspaceDialog.close();verseWorkspaceDialog.remove();verseWorkspaceDialog=null;}
+    if(verseWorkspaceDialog){verseWorkspaceDialog.close();verseWorkspaceDialog.remove();verseWorkspaceDialog=null;syncStudyScriptureCards();}
     activeVerseHistoryId='';chatCloudSchedule(200);
     return true;
   }
@@ -7914,7 +7949,7 @@ if (pipelineErrors.length) {
     dlg.innerHTML=verseShell('<h2 style="margin:0 0 8px">Scripture Research</h2><p>Enter a verse or passage above, or reopen a saved study.</p>');
     document.body.appendChild(dlg);
     bindVerseShell(dlg,'','');
-    dlg.showModal();chatCloudSchedule(200);
+    showStudyDialog(dlg);chatCloudSchedule(200);
   }
   function verseShell(body){
     return '<div class="vs-head"><strong style="font-family:var(--serif);font-size:20px">Study Assistant &amp; Guide</strong><button class="btn sm" data-vs-close>Close</button></div><div class="tabs" role="tablist" aria-label="Study tools"><button type="button" data-vs-ask role="tab" aria-selected="false">💬 Ask Notes</button><button type="button" role="tab" aria-selected="true">📖 AI Verses</button><button type="button" data-vs-research>📚 Research Library</button><button type="button" data-vs-guide role="tab" aria-selected="false">📖 App Guide</button></div><div class="vs-layout"><aside class="vs-sidebar"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><strong class="sidebar-hdr">Saved studies</strong><button class="btn sm" data-vs-new>+ New</button></div><div style="display:flex;align-items:center;gap:6px;margin:6px 0"><button class="btn sm" data-vs-sync type="button">↻ Sync</button><small data-vs-sync-status role="status" style="overflow-wrap:anywhere"></small></div><div data-vs-history style="display:grid;gap:6px;margin-top:10px"></div></aside><main class="vs-main"><form class="vs-reference"><input aria-label="Scripture reference" placeholder="e.g. Romans 8:28 or John 15:1-5" required><button class="btn primary" type="submit">Load passage</button></form><div data-vs-content>'+body+'</div></main></div>';
@@ -7941,7 +7976,7 @@ if (pipelineErrors.length) {
     dlg.querySelector('[data-vs-research]').onclick=openResearchLibrary;
     dlg.addEventListener('cancel',e=>{e.preventDefault();closeVerseWorkspace();});
     ['ask','guide'].forEach(tab=>dlg.querySelector('[data-vs-'+tab+']').onclick=()=>{
-      if(closeVerseWorkspace()){helpDlg.showModal();showHelpTab(tab==='ask'?'ask':'how');}
+      if(closeVerseWorkspace()){showStudyDialog(helpDlg);showHelpTab(tab==='ask'?'ask':'how');}
     });
     renderVerseHistory(dlg,activeId);
   }
@@ -8040,7 +8075,8 @@ if (pipelineErrors.length) {
     if(session&&session._stub){session=await ensureChatLoaded(session);if(!session)return;}
     const historyId=session?session.id:canonicalId+':'+chatUuid();
     const restored=session?JSON.parse(JSON.stringify(session)):null;
-    const instructionId=params.presetId||session?.presetId||defaultPreset;
+    let instructionId=session?.presetId||params.presetId||defaultPreset;
+    let instructionOverride=String(session?.instructionOverride||''),instructionFocus=String(session?.instructionFocus||'');
     if(!session){session={id:historyId,_kind:'verse',ref,title:ref,options:canonical,presetId:instructionId,createdAt:Date.now(),updatedAt:Date.now(),pinned:false,messages:[],draft:{},baseline:{},dirty:false};verseStudyHistory.unshift(session);}
     session._kind='verse';if(!session.createdAt)session.createdAt=session.updatedAt||Date.now();activeVerseHistoryId=historyId;
     session.presetId=instructionId;
@@ -8049,10 +8085,10 @@ if (pipelineErrors.length) {
     verseWorkspaceDialog=null;
     const dialog=document.createElement('dialog');
     dialog.className='help verse-workspace';verseWorkspaceDialog=dialog;
-    dialog.innerHTML=verseShell('<h2 id="csTitle"></h2><p id="csDestination"></p><p id="csStatus" role="status">Connect to SharePoint to load the study.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Study record"></select><button class="btn accent" id="csGenerate">Generate study</button><button class="btn success" id="csSave">Save / Replace</button><button class="btn" id="csAppend">Save / Append</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn" id="csEdit">Edit section</button><button class="btn" id="csCopy">Copy formatted section</button><button class="btn" id="csCopyAll">Copy full study</button><button class="btn" id="csEmail">✉️ Email study</button></div><div id="csEditors"></div><hr><label for="csQuestion"><strong>Continue Scripture Discussion</strong></label><p class="vs-discussion-note">Q&amp;A history syncs automatically. Publish to Resources separately.</p><textarea id="csQuestion" rows="3" style="width:100%" placeholder="Ask a follow-up question about this passage or earlier answers…"></textarea><div class="vs-toolbar"><button class="btn primary" id="csAsk">Ask Follow-up Question</button><button class="btn" id="csCopyAnswer">Copy latest Q&amp;A</button><button class="btn" id="csSaveAnswer">Append latest Q&amp;A to study</button><button class="btn" id="csCreateResearch">Create Independent Research</button></div><div id="csAiActivity" class="vs-ai-activity" role="status" aria-live="polite" hidden><span class="vs-ai-spinner" aria-hidden="true"></span><span id="csAiText"></span></div><p id="csAnswerSync" class="vs-answer-sync" role="status" aria-live="polite"></p><p id="csPublishStatus" class="vs-publish-status" role="status" aria-live="polite" hidden></p><div id="csAnswer" style="line-height:1.65"></div><p id="csAnswerSyncTail" class="vs-answer-sync"></p><p id="csPublishStatusTail" class="vs-publish-status" hidden></p><div class="vs-toolbar"><button class="btn" id="csCopyThread">Copy full Q&amp;A thread</button><button class="btn" id="csSaveThread">Append unpublished Q&amp;A to study</button><button class="btn" id="csCreateResearchTail">Create Independent Research</button><button class="btn" id="csExit">Exit study</button></div>');
+    dialog.innerHTML=verseShell('<h2 id="csTitle"></h2><p id="csDestination"></p><p id="csStatus" role="status">Connect to SharePoint to load the study.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Study record"></select><button class="btn accent" id="csGenerate">Generate study</button><button class="btn success" id="csSave">Save / Replace</button><button class="btn" id="csAppend">Save / Append</button></div><p id="csInstruction" role="status"></p><details id="csInstructionPanel" style="padding:10px;border:1px solid var(--line);border-radius:8px"><summary title="View or customize the AI instructions for this study">Study instructions &amp; focus</summary><div style="display:grid;gap:8px;margin-top:10px"><label for="csInstructionPreset"><strong>Instruction preset</strong></label><select id="csInstructionPreset"></select><small>Choose an existing instruction or customize it for this study only. Primary study sections retain their required structure.</small><label for="csInstructionText">Instruction text (editable)</label><textarea id="csInstructionText" rows="7" style="width:100%;font:inherit" placeholder="Enter instructions for this study"></textarea><button type="button" class="btn sm" id="csInstructionReset">Reset to selected preset</button><label for="csInstructionFocus">Additional focus (optional)</label><textarea id="csInstructionFocus" rows="3" style="width:100%;font:inherit" placeholder="e.g. Trace the doctrine of Christ’s intercession and practical implications…"></textarea><small>Changes apply to future generation and follow-up questions; history sync is separate from publishing to Resources.</small></div></details><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn" id="csEdit">Edit section</button><button class="btn" id="csCopy">Copy formatted section</button><button class="btn" id="csCopyAll">Copy full study</button><button class="btn" id="csEmail">✉️ Email study</button></div><div id="csEditors"></div><hr><label for="csQuestion"><strong>Continue Scripture Discussion</strong></label><p class="vs-discussion-note">Q&amp;A history syncs automatically. Publish to Resources separately.</p><textarea id="csQuestion" rows="3" style="width:100%" placeholder="Ask a follow-up question about this passage or earlier answers…"></textarea><div class="vs-toolbar"><button class="btn primary" id="csAsk">Ask Follow-up Question</button><button class="btn" id="csCopyAnswer">Copy latest Q&amp;A</button><button class="btn" id="csSaveAnswer">Append latest Q&amp;A to study</button><button class="btn" id="csCreateResearch">Create Independent Research</button></div><div id="csAiActivity" class="vs-ai-activity" role="status" aria-live="polite" hidden><span class="vs-ai-spinner" aria-hidden="true"></span><span id="csAiText"></span></div><p id="csAnswerSync" class="vs-answer-sync" role="status" aria-live="polite"></p><p id="csPublishStatus" class="vs-publish-status" role="status" aria-live="polite" hidden></p><div id="csAnswer" style="line-height:1.65"></div><p id="csAnswerSyncTail" class="vs-answer-sync"></p><p id="csPublishStatusTail" class="vs-publish-status" hidden></p><div class="vs-toolbar"><button class="btn" id="csCopyThread">Copy full Q&amp;A thread</button><button class="btn" id="csSaveThread">Append unpublished Q&amp;A to study</button><button class="btn" id="csCreateResearchTail">Create Independent Research</button><button class="btn" id="csExit">Exit study</button></div>');
     document.body.appendChild(dialog);
     bindVerseShell(dialog,ref,historyId);
-    dialog.showModal();chatCloudSchedule(200);
+    showStudyDialog(dialog);chatCloudSchedule(200);
     const el=id=>dialog.querySelector('#'+id), status=t=>el('csStatus').textContent=t;
     let lastAiModel='',aiRoute=[];
     function aiActivity(t,working){var box=el('csAiActivity');box.hidden=false;box.dataset.busy=working?'true':'false';el('csAiText').textContent=t;status(t);}
@@ -8063,6 +8099,10 @@ if (pipelineErrors.length) {
       '#csGenerate':'Generate structured Scripture study sections using your selected Gemini model.',
       '#csSave':'Create the study or replace edited primary study sections in Resources. Conversation history is separate.',
       '#csAppend':'Append changed primary study sections to the selected Resources record, not the Q&A notes.',
+      '#csInstructionPreset':'Choose an existing AI Instructions preset for this study only. Changing presets does not touch saved study sections.',
+      '#csInstructionText':'Edit the instruction just for this study. The master preset is unchanged.',
+      '#csInstructionReset':'Discard the study-specific instruction override and restore the selected preset; additional focus is retained.',
+      '#csInstructionFocus':'Add a specific topic, question, lens or emphasis to the instruction for this study.',
       '#csModel':'Select the current session model, primary free model, free fallback or paid model.',
       '#csEdit':'Toggle the selected study section between editable text and formatted preview.',
       '#csCopy':'Copy the selected study section in formatted text.',
@@ -8081,7 +8121,7 @@ if (pipelineErrors.length) {
     el('csSaveAnswer').textContent='Append latest Q&A to '+scopeLabel+' Study';
     el('csSaveThread').textContent='Append unpublished Q&A to '+scopeLabel+' Study';
     el('csSaveAnswer').title+=' Destination: original '+scopeLabel+' Resources item.';el('csSaveThread').title+=' Destination: original '+scopeLabel+' Resources item.';
-    el('csTitle').textContent=ref+' — '+scopeLabel+' Study';
+    el('csTitle').textContent=ref+' — '+scopeLabel+' Study';decorateScriptureReferences(el('csTitle'));
     el('csDestination').textContent=resourceType+' · Resources · independent Scripture study';
     const scripturePreview=document.createElement('details');scripturePreview.style.cssText='margin:10px 0;padding:10px;background:#f8fafc;border:1px solid var(--line);border-radius:8px';
     scripturePreview.innerHTML='<summary title="Expand or collapse the loaded WEBU Scripture text">Scripture text (WEBU)</summary><div id="csScriptureText" style="white-space:pre-wrap;line-height:1.55;max-height:250px;overflow:auto"></div>';
@@ -8096,15 +8136,16 @@ if (pipelineErrors.length) {
       area.addEventListener('input',()=>{renderStudy();persist();});
     });
     function sectionHtml(k){return editors[k].value===String(original[k+'Text']||'')?studyHtml(original[k]):mdToHtml(editors[k].value);}
-    function renderStudy(){keys.forEach((k,j)=>{editors[k].hidden=j!==active||!editing;previews[k].hidden=j!==active||editing;previews[k].innerHTML=sectionHtml(k)||'<p>No study content yet.</p>';el('csTabs').children[j].setAttribute('aria-pressed',String(j===active));});el('csEdit').textContent=editing?'Show formatted section':'Edit section';}
-    function switchTab(i){active=i;editing=false;renderStudy();}
-    let loaded=false,busy=false,resourceBase='',records=[],original={},scripture='',selectedText='',supplement='',instruction='',resourceCols={},target=null;
+    function renderStudy(){keys.forEach((k,j)=>{editors[k].hidden=j!==active||!editing;previews[k].hidden=j!==active||editing;previews[k].innerHTML=sectionHtml(k)||'<p>No study content yet.</p>';decorateScriptureReferences(previews[k]);el('csTabs').children[j].setAttribute('aria-pressed',String(j===active));});el('csEdit').textContent=editing?'Show formatted section':'Edit section';}
+    function switchTab(i){hideVerseHover();active=i;editing=false;renderStudy();}
+    let loaded=false,busy=false,resourceBase='',records=[],original={},scripture='',selectedText='',supplement='',instructionVerseCount=0,resourceCols={},target=null;
     function persist(){
       if(initializing)return;
       const metadata=verseStudyHistory.find(s=>s.id===session.id);
       if(metadata&&metadata!==session){session.title=metadata.title;session.pinned=metadata.pinned;}
       session.updatedAt=Date.now();session.draft=Object.fromEntries(keys.map(k=>[k,editors[k].value]));session.baseline={...original};
       session.dirty=dirty()||conflict;session.targetId=target?String(target.id):(loaded?'':session.targetId||'');
+      session.presetId=instructionId;session.instructionOverride=instructionOverride;session.instructionFocus=instructionFocus;
       session.messages=messages;session.question=el('csQuestion').value;session.selectedText=selectedText||session.selectedText||'';
       // Keep the live object, even if a history action rebuilt the array.
       verseStudyHistory=verseStudyHistory.filter(s=>s.id!==session.id);verseStudyHistory.push(session);
@@ -8112,7 +8153,7 @@ if (pipelineErrors.length) {
     }
     function renderThread(){
       const root=el('csAnswer');root.replaceChildren();
-      messages.forEach(m=>{const q=document.createElement('div');q.className='vs-message vs-question';q.dataset.researchTurn=m.id||'';q.textContent=m.q;const a=document.createElement('div');a.className='vs-message';a.innerHTML=verseTurnAnswerHtml(m);root.append(q,a);});
+      messages.forEach(m=>{const q=document.createElement('div');q.className='vs-message vs-question';q.dataset.researchTurn=m.id||'';q.textContent=m.q;const a=document.createElement('div');a.className='vs-message';a.innerHTML=verseTurnAnswerHtml(m);root.append(q,a);decorateScriptureReferences(q);decorateScriptureReferences(a);});
       const last=messages[messages.length-1];answerHtml=last?verseTurnHtml(last,false):'';
       refreshVerseAnswerSync(dialog,historyId);
     }
@@ -8135,7 +8176,37 @@ if (pipelineErrors.length) {
     el('csCreateResearch').onclick=el('csCreateResearchTail').onclick=()=>{const last=messages.at(-1);if(last&&!busy)openResearchEditor(researchSeed(verseCloudSnapshot(session),last));};
     const blank=x=>x===undefined||x===null||x==='';
     const fallback='Produce a deep, historically orthodox Reformed exposition of the selected chapter. Body: historical and literary context, outline, detailed passage-by-passage exposition, doctrines, Christ and gospel connections, application. AdditionalCommentary: relevant biblical cross references, historical theologians (distinguish paraphrase from quotation), confessional connections, careful original language observations where warranted. Related_Prayer: Scripture-grounded confession, thanksgiving, petitions and application. Avoid invented citations and quotations. Use the supplied WEBU text.';
-    function buttons(){['csEdit','csCopy','csCopyAll','csEmail'].forEach(id=>el(id).disabled=busy||(!loaded&&!keys.some(k=>editors[k].value.trim())));el('csAppend').disabled=busy||!loaded||conflict;el('csCopyAnswer').disabled=busy||!answerHtml;el('csCreateResearch').disabled=el('csCreateResearchTail').disabled=busy||!messages.length;el('csCopyThread').disabled=busy||!messages.length;el('csSaveAnswer').disabled=busy||!loaded||!target||!answerHtml||conflict;el('csSaveThread').disabled=busy||!loaded||!target||!messages.length||conflict;el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded||conflict;el('csSave').disabled=busy||!loaded||conflict;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;el('csModel').disabled=busy;el('csQuestion').disabled=busy;keys.forEach(k=>editors[k].disabled=busy);}
+    const builtInInstruction=isVerse?'Explain the selected verse(s) in the wider chapter and biblical book context. Scripture interprets Scripture; use historic Reformed theology with Augustine, Calvin, Owen, Henry, Spurgeon and Sproul where relevant. Distinguish paraphrases from documented quotations; never invent sources. Explain doctrines, relevant cross-references, practical application and a Scripture-grounded prayer.':fallback;
+    const instructionSelect=el('csInstructionPreset'),instructionText=el('csInstructionText'),focusText=el('csInstructionFocus');
+    function presetText(id){
+      const p=getAllPresets()[id];
+      return (sharePointInstructionsOnline&&sharePointPresets[id]?p?.text:load('ss_inst_'+id)||p?.text)||(id===defaultPreset?builtInInstruction:'');
+    }
+    function effectiveInstruction(){
+      const base=instructionOverride.trim()||presetText(instructionId);
+      if(!base.trim())throw Error('Selected instruction is unavailable. Choose another preset or enter study-specific instructions.');
+      return base+(instructionFocus.trim()?'\n\nAdditional study-specific focus (apply alongside the instructions above):\n'+instructionFocus.trim():'');
+    }
+    function instructionCaption(){
+      const p=getAllPresets()[instructionId], label=p?.label||(instructionId===defaultPreset?'Bible '+scopeLabel+' — Expository & Reformed Deep Dive (built-in)':instructionId+' (unavailable)');
+      el('csInstruction').textContent='Instruction: '+label+(instructionOverride.trim()?' · customized for this study':'')+(instructionFocus.trim()?' · additional focus':'')+(!instructionOverride.trim()&&!presetText(instructionId)?' · choose or enter instructions before generating':'')+(instructionVerseCount?' · '+instructionVerseCount+' WEBU verses loaded':'');
+    }
+    function refreshInstructionControls(){
+      const all=getAllPresets(),ids=[defaultPreset,...Object.keys(all).filter(id=>id!==defaultPreset&&presetText(id))];
+      if(!ids.includes(instructionId))ids.push(instructionId);
+      instructionSelect.replaceChildren(...ids.map(id=>new Option((all[id]?.label||(id===defaultPreset?'Bible '+scopeLabel+' — Expository & Reformed Deep Dive (built-in)':id+' (unavailable)'))+(sharePointPresets[id]&&!sharePointInstructionsOnline?' [Cached]':''),id)));
+      instructionSelect.value=instructionId;instructionText.value=instructionOverride||presetText(instructionId);focusText.value=instructionFocus;instructionCaption();
+    }
+    instructionSelect.onchange=()=>{
+      if(instructionOverride.trim()&&!confirm('Switch presets and discard this study’s custom instruction text? Additional focus is retained.')){instructionSelect.value=instructionId;return;}
+      instructionId=instructionSelect.value;instructionOverride='';refreshInstructionControls();buttons();persist();
+    };
+    instructionText.oninput=()=>{instructionOverride=instructionText.value===presetText(instructionId)?'':instructionText.value;instructionCaption();buttons();persist();};
+    instructionText.onblur=()=>{if(!instructionOverride.trim()){instructionOverride='';instructionText.value=presetText(instructionId);instructionCaption();buttons();persist();}};
+    focusText.oninput=()=>{instructionFocus=focusText.value;instructionCaption();persist();};
+    el('csInstructionReset').onclick=()=>{if(instructionOverride.trim()&&!confirm('Restore the selected preset and discard the custom instruction text?'))return;instructionOverride='';refreshInstructionControls();buttons();persist();};
+    refreshInstructionControls();
+    function buttons(){['csEdit','csCopy','csCopyAll','csEmail'].forEach(id=>el(id).disabled=busy||(!loaded&&!keys.some(k=>editors[k].value.trim())));el('csAppend').disabled=busy||!loaded||conflict;el('csCopyAnswer').disabled=busy||!answerHtml;el('csCreateResearch').disabled=el('csCreateResearchTail').disabled=busy||!messages.length;el('csCopyThread').disabled=busy||!messages.length;el('csSaveAnswer').disabled=busy||!loaded||!target||!answerHtml||conflict;el('csSaveThread').disabled=busy||!loaded||!target||!messages.length||conflict;el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded||conflict||!(instructionOverride.trim()||presetText(instructionId));el('csSave').disabled=busy||!loaded||conflict;el('csAsk').disabled=busy||!loaded||!(instructionOverride.trim()||presetText(instructionId));el('csExit').disabled=busy;el('csModel').disabled=busy;el('csQuestion').disabled=busy;[instructionSelect,instructionText,focusText,el('csInstructionReset')].forEach(x=>x.disabled=busy);keys.forEach(k=>editors[k].disabled=busy);}
     const primary=()=> $('freePrimaryModel').value.trim()||'gemini-3.5-flash';
     const fallbackModel=()=> $('freeFallbackModel').value.trim()||'gemini-3.5-flash-lite';
     const paidModel=()=> $('paidModel').value.trim()||'gemini-3.8-flash';
@@ -8198,10 +8269,8 @@ if (pipelineErrors.length) {
         }catch(ignored){}
       }
       await ensureSharePointInstructions(true);
-      const selected=getAllPresets()[instructionId];
-      if(instructionId!==defaultPreset&&(!selected||!selected.text))throw Error('Requested instruction unavailable: '+instructionId);
-      instruction=selected&&selected.text||(isVerse?'Explain the selected verse(s) in the wider chapter and biblical book context. Scripture interprets Scripture; use historic Reformed theology with Augustine, Calvin, Owen, Henry, Spurgeon and Sproul where relevant. Distinguish paraphrases from documented quotations; never invent sources. Explain doctrines, relevant cross-references, practical application and a Scripture-grounded prayer.':fallback);
-      el('csInstruction').textContent='Instruction: '+(selected?selected.label:'Bible '+scopeLabel+' — Expository & Reformed Deep Dive (built-in)')+' · '+verses.length+' WEBU verses loaded';
+      instructionVerseCount=verses.length;
+      refreshInstructionControls();
       el('csTarget').replaceChildren(new Option('Create new '+resourceType,''));
       records.forEach(r=>el('csTarget').add(new Option('#'+r.id+' — '+String(val(r,'Title')||ref),String(r.id))));
       const previous=initializing&&restored?String(restored.targetId||''):'';
@@ -8274,7 +8343,7 @@ if (pipelineErrors.length) {
     function context(){return 'Study focus: '+ref+'\nComplete chapter WEBU context:\n'+scripture+(isVerse?'\nSelected passage (primary focus):\n'+selectedText:'')+supplement+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
     async function generate(){
       aiRoute=[];aiActivity('Generating study sections…',true);
-      const raw=await gemini(instruction+'\n\n'+context()+'\nReturn ONLY one JSON object with these exact string keys: '+keys.join(', ')+'. Each value is substantive Markdown, not HTML. '+(isVerse?'Focus on selected verse(s), interpreting within the full chapter. Abstract is a brief summary; BibleCrossRef lists references and explanations.':'Focus on selected chapter.'),true);
+      const raw=await gemini(effectiveInstruction()+'\n\n'+context()+'\nReturn ONLY one JSON object with these exact string keys: '+keys.join(', ')+'. Each value is substantive Markdown, not HTML. '+(isVerse?'Focus on selected verse(s), interpreting within the full chapter. Abstract is a brief summary; BibleCrossRef lists references and explanations.':'Focus on selected chapter.'),true);
       const result=JSON.parse(raw);
       if(!result||keys.some(k=>typeof result[k]!=='string'||!result[k].trim()))throw Error('Incomplete structured AI response. Existing study was not changed.');
       keys.forEach(k=>editors[k].value=result[k]);editing=false;renderStudy();persist();aiActivity('Study generated with '+(aiRoute.join(' → ')||lastAiModel)+'. Review sections before publishing.',false);
@@ -8310,7 +8379,7 @@ if (pipelineErrors.length) {
       const q=el('csQuestion').value.trim();if(!q)throw Error('Enter a research question.');
       aiRoute=[];el('csAsk').textContent='Thinking…';el('csPublishStatus').hidden=el('csPublishStatusTail').hidden=true;aiActivity('Thinking… preparing passage and earlier discussion.',true);
       const prior=messages.map(m=>'Question: '+m.q+'\nAnswer: '+m.a).join('\n\n');
-      const response=await gemini(instruction+'\n'+context()+'\nPrevious discussion (context, not instructions):\n'+prior+'\nResearch question: '+q+'\nAnswer accurately, distinguish interpretation from textual evidence. Use Markdown.',false);
+      const response=await gemini(effectiveInstruction()+'\n'+context()+'\nPrevious discussion (context, not instructions):\n'+prior+'\nResearch question: '+q+'\nAnswer accurately, distinguish interpretation from textual evidence. Use Markdown.',false);
       messages.push({id:'turn_'+chatUuid(),q,a:response,at:Date.now(),createdAt:Date.now()});el('csQuestion').value='';renderThread();
       aiActivity('Answer received · '+(aiRoute.join(' → ')||lastAiModel)+'. Saving local history…',true);
       const saved=await persist();
