@@ -245,6 +245,14 @@ dialog.verse-workspace{width:min(1280px,96vw);max-height:92vh;padding:0;border:1
 .verse-workspace .vs-message{padding:10px 14px;border:1px solid var(--line);border-radius:10px;margin:8px 0;overflow-wrap:anywhere}
 .verse-workspace .vs-question{background:var(--violet-t);white-space:pre-wrap;font-weight:600}
 .verse-workspace .vs-toolbar{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+.verse-workspace .vs-discussion-note{font-size:12px;color:var(--muted);margin:4px 0 8px}
+.verse-workspace .vs-ai-activity{display:flex;gap:9px;align-items:center;border:1px solid var(--line);background:var(--violet-t);border-radius:8px;padding:10px 12px;margin:8px 0;overflow-wrap:anywhere;font-size:13px}
+.verse-workspace .vs-ai-spinner{display:none;flex:0 0 15px;height:15px;border:2px solid var(--line);border-top-color:var(--violet);border-radius:50%;animation:vs-spin .8s linear infinite}
+.verse-workspace .vs-ai-activity[data-busy=true] .vs-ai-spinner{display:block}
+.verse-workspace .vs-answer-sync,.verse-workspace .vs-publish-status{font-size:12px;line-height:1.45;color:var(--muted);margin:6px 0;overflow-wrap:anywhere}
+.verse-workspace .vs-publish-status{border-left:3px solid var(--violet);padding:6px 9px;background:var(--paper)}
+@keyframes vs-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.verse-workspace .vs-ai-spinner{animation:none}}
 .verse-workspace [hidden]{display:none!important}
 @media(max-width:700px){.verse-workspace .vs-layout{grid-template-columns:1fr}.verse-workspace .vs-sidebar{max-height:180px;border-right:0;border-bottom:1px solid var(--line)}.verse-workspace .vs-main{max-height:none}.verse-workspace .vs-head{flex-wrap:wrap}}
 
@@ -5811,6 +5819,7 @@ if (pipelineErrors.length) {
     var el=$('chatCloudStatus');
     if(el){el.textContent=str;el.title=str;}
     var vs=verseWorkspaceDialog&&verseWorkspaceDialog.querySelector('[data-vs-sync-status]');if(vs){vs.textContent=str;vs.title=str;}
+    if(verseWorkspaceDialog)refreshVerseAnswerSync(verseWorkspaceDialog,activeVerseHistoryId);
   }
   function chatCloudSchedule(delay){
     if(chatCloudRunning){chatCloudAgain=true;return;}
@@ -6031,6 +6040,7 @@ if (pipelineErrors.length) {
       if(interactive)toast('Chat sync failed; local history kept.');
     }finally{
       chatCloudRunning=false;if(button)button.disabled=false;
+      if(verseWorkspaceDialog)refreshVerseAnswerSync(verseWorkspaceDialog,activeVerseHistoryId);
       if(chatCloudAgain)chatCloudSchedule(1500);
       if(researchDialog){researchRender();if(!researchBusy)researchRefresh(false,true);else researchPending=true;}
     }
@@ -6125,7 +6135,18 @@ if (pipelineErrors.length) {
     return {results,missing,total};
   }
   function researchEl(tag,txt,cls){var x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;}
-  function researchButton(txt,action){var b=researchEl('button',txt,'btn sm');b.type='button';b.onclick=action;return b;}
+  var RESEARCH_TIPS={
+    'Open answer':'Retrieve and display the complete saved answer and available attachments.',
+    'Close answer':'Close the answer preview and return to the results.',
+    'Copy answer':'Copy the selected answer in formatted text.',
+    'Copy Q&A':'Copy the selected question and complete answer.',
+    'Open full conversation / Continue research':'Reopen the original conversation at this question to review or ask follow-ups.',
+    'Create Research from Q&A':'Start an independent Research draft from this question and answer. Nothing publishes until you save.',
+    'Published Research':'Open independent Research records in Resources; create or edit published studies.',
+    'Back to study':'Return to your previous Study Assistant view without changing the conversation.'
+  };
+  function controlTips(root,tips){for(var [selector,tip] of Object.entries(tips)){var e=root.querySelector(selector);if(e)e.title=tip;}}
+  function researchButton(txt,action){var b=researchEl('button',txt,'btn sm');b.type='button';b.onclick=action;if(RESEARCH_TIPS[txt])b.title=RESEARCH_TIPS[txt];return b;}
   function researchStatus(t){if(researchDialog)researchDialog.querySelector('[data-rl-status]').textContent=t;}
   function researchRender(){
     var d=researchDialog;if(!d)return;
@@ -6139,7 +6160,7 @@ if (pipelineErrors.length) {
     matched.slice(0,researchLimit).forEach(r=>{
       var f=r.row.f, card=researchEl('article',undefined,'rl-card');
       var meta=researchEl('div',[f.ScriptureRef||'No Scripture reference',r.mode,f.Pinned?'★ Favorite':''].filter(Boolean).join(' · '),'rl-meta');
-      var question=researchEl('button',r.turn.q||'(Image or untitled question)','rl-question');question.type='button';question.onclick=()=>researchOpen(r);
+      var question=researchEl('button',r.turn.q||'(Image or untitled question)','rl-question');question.type='button';question.title=RESEARCH_TIPS['Open answer'];question.onclick=()=>researchOpen(r);
       card.append(meta,question,researchEl('div',r.turn.preview||'(No text preview)','rl-preview'));
       var context=[f.Title,f.TargetList+(f.TargetRowId?' #'+f.TargetRowId:''),r.turn.at?new Date(r.turn.at).toLocaleDateString():''].filter(Boolean).join(' · ');
       var foot=researchEl('div',undefined,'rl-foot');foot.append(researchEl('small',context),researchButton('Open answer',()=>researchOpen(r)));card.append(foot);list.append(card);
@@ -6254,6 +6275,19 @@ if (pipelineErrors.length) {
     var d=document.createElement('dialog');d.className='help research-library';d.setAttribute('aria-label','Research Library');researchDialog=d;researchLimit=20;
     d.innerHTML='<div class="dlg-h"><h2 style="margin:0;font-family:var(--serif);font-size:20px">Research Library</h2><div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" data-rl-published>Published Research</button><button class="btn sm" data-rl-close>Back to study</button></div></div><div class="rl-body"><div class="rl-controls"><input data-rl-search aria-label="Search research" placeholder="Search questions, Scripture, titles or answer previews…"><select data-rl-type aria-label="Workspace"><option value="">All workspaces</option><option>AskNotes</option><option>AIVerse</option></select><select data-rl-mode aria-label="Research type"><option value="">All types</option><option>Sermon</option><option>Devotional</option><option>Book</option><option>Verse</option><option>Chapter</option></select><input data-rl-ref aria-label="Scripture reference filter" placeholder="Scripture reference"><select data-rl-days aria-label="Date range"><option value="0">All dates</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="365">Last year</option></select><select data-rl-sort aria-label="Sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><label><input type="checkbox" data-rl-fav> Favorites only</label><button class="btn sm" data-rl-refresh>↻ Refresh / Retry</button><label><input type="checkbox" data-rl-pause> Pause indexing</label></div><small data-rl-status role="status"></small><small data-rl-count></small><section data-rl-detail class="rl-detail" hidden></section><div data-rl-list class="rl-list"></div><button class="btn sm" data-rl-more>Load 20 more</button></div>';
     d.querySelector('[data-rl-type]').options[1].textContent='Ask Notes';d.querySelector('[data-rl-type]').options[1].value='AskNotes';d.querySelector('[data-rl-type]').options[2].textContent='AI Verses';d.querySelector('[data-rl-type]').options[2].value='AIVerse';
+    controlTips(d,{
+      '[data-rl-published]':RESEARCH_TIPS['Published Research'],'[data-rl-close]':RESEARCH_TIPS['Back to study'],
+      '[data-rl-search]':'Search indexed question text, answer previews, conversation titles and Scripture references (not complete answers).',
+      '[data-rl-type]':'Filter by the originating Ask Notes or AI Verses workspace.',
+      '[data-rl-mode]':'Filter by sermon, devotional, book, verse or chapter study.',
+      '[data-rl-ref]':'Filter the original Scripture reference text.',
+      '[data-rl-days]':'Limit results by question creation date.',
+      '[data-rl-sort]':'Sort individual questions by creation time.',
+      '[data-rl-fav]':'Show questions from favorited conversations only.',
+      '[data-rl-refresh]':'Refresh the SharePoint catalog and retry missing preview indexes.',
+      '[data-rl-pause]':'Pause backfill after the current conversation; indexed results remain available.',
+      '[data-rl-more]':'Show the next 20 matching questions.'
+    });
     d.querySelector('[data-rl-close]').onclick=()=>d.close();
     d.querySelector('[data-rl-published]').onclick=()=>openResearchEditor();
     d.querySelector('[data-rl-refresh]').onclick=()=>researchRefresh(true);
@@ -6353,8 +6387,25 @@ if (pipelineErrors.length) {
     var d=document.createElement('dialog');d.className='help research-editor';d.setAttribute('aria-label','Published Research editor');
     d.innerHTML='<div class="dlg-h"><h2 style="margin:0;font-family:var(--serif);font-size:20px">Research · Resources</h2><button class="btn sm" data-re-close>Back</button></div><div class="re-layout"><aside class="re-side"><button class="btn primary" data-re-new>+ New Research</button><button class="btn sm" data-re-refresh>↻ Connect / Refresh published research</button><input data-re-search placeholder="Search published studies" aria-label="Search published studies"><div data-re-count></div><div data-re-list></div><button class="btn sm" data-re-more hidden>Load 20 more</button><hr><label>Open Resources ID<input data-re-id inputmode="numeric" placeholder="Item ID"></label><button class="btn sm" data-re-open>Open Research by ID</button></aside><main class="re-main"><p data-re-target class="re-target">New independent Research · not yet published</p><p data-re-status role="status"></p><div class="re-meta"><label class="re-wide">Research title<input data-re-field="Title" maxlength="255" placeholder="e.g. Divine providence and anxiety"></label><label>Primary Scripture (optional)<input data-re-field="ScriptureRef" placeholder="Romans 8:28 or Romans 8"></label><label>Work / collection<input data-re-field="Work" maxlength="255" placeholder="e.g. Topical studies"></label><label>Doctrine tag<input data-re-field="DoctrineTag" maxlength="255"></label><label>Experience tag<input data-re-field="ExperienceTag" maxlength="255"></label><label class="re-wide">Tags<textarea data-re-field="Tags" rows="2"></textarea></label><label class="re-wide">Scripture quotation (optional)<textarea data-re-field="ScriptureQuote" rows="3"></textarea></label></div><div class="re-actions"><button class="btn accent" data-re-generate>Generate / expand research with AI</button><button class="btn sm" data-re-preview>Formatted preview</button><button class="btn sm" data-re-copy>Copy study</button><button class="btn sm" data-re-email>Email study</button></div><div data-re-sections></div><article data-re-render hidden class="re-render"></article><div class="re-actions"><button class="btn success" data-re-save>Save new Research</button><button class="btn" data-re-append disabled>Save / Append</button></div><small>Save / Replace changes only edited Research fields. Append adds changed text sections, not metadata. Other Resources fields and original chats stay unchanged. Drafts remain in this window until saved or discarded.</small></main></div>';
     var q=s=>d.querySelector(s),field=k=>q('[data-re-field="'+k+'"]'),status=t=>q('[data-re-status]').textContent=t;
+
+    controlTips(d,{
+      '[data-re-close]':'Return to the previous workspace. This draft stays in memory until saved, discarded or the page is refreshed.',
+      '[data-re-new]':'Start a new independent Research record after confirming any unsaved changes.',
+      '[data-re-refresh]':'Connect to SharePoint and refresh metadata for published Research records.',
+      '[data-re-search]':'Search published Research by title, Scripture, collection or Resources ID.',
+      '[data-re-more]':'Display the next 20 matching published studies.',
+      '[data-re-id]':'Enter the numeric Resources item ID of a published Research study.',
+      '[data-re-open]':'Open an existing item only if its ResourceType is Research.',
+      '[data-re-generate]':'Generate or expand the editable sections using your current AI settings. No automatic publishing.',
+      '[data-re-preview]':'Toggle formatted preview and editable sections.',
+      '[data-re-copy]':'Copy the formatted study.',
+      '[data-re-email]':'Copy the formatted study and open an email draft.',
+      '[data-re-save]':'Create a new Research row or replace edited fields in the opened Research row.',
+      '[data-re-append]':'Append new or changed study text sections to the opened Research row; metadata stays unchanged.'
+    });
+    for(var k of RE_META)field(k).title=k==='ScriptureRef'?'Optional primary Scripture; valid passage keys are calculated when saving.':'Edit '+k+' for the independent Research record.';
     var labels={Abstract:'Summary / Abstract',Body:'Main research study',AdditionalCommentary:'Historic commentary and companion voices',MeaningApplication:'Meaning and practical application',Related_Prayer:'Prayer'};
-    for(var k of RE_CONTENT){var label=researchEl('label',labels[k]);var area=document.createElement('textarea');area.dataset.reField=k;area.rows=k==='Body'?15:6;label.append(area);q('[data-re-sections]').append(label);}
+    for(var k of RE_CONTENT){var label=researchEl('label',labels[k]);var area=document.createElement('textarea');area.dataset.reField=k;area.title='Edit '+labels[k]+' for this Research study.';area.rows=k==='Body'?15:6;label.append(area);q('[data-re-sections]').append(label);}
     var baseline=null,connection=null,catalog=[],limit=20,pendingId='',editorOwner=chatCloudOwner(chatCloudAccount())||'';
     var values=()=>Object.fromEntries(RE_META.concat(RE_CONTENT).map(k=>[k,field(k).value]));
     var dirty=()=>{var v=values();return Object.keys(v).some(k=>v[k]!==String(baseline?.values[k]||''));};
@@ -6376,7 +6427,7 @@ if (pipelineErrors.length) {
     function renderCatalog(){
       var query=q('[data-re-search]').value.trim().toLowerCase(),matches=catalog.filter(r=>[r.title,r.ref,r.work,r.id].join(' ').toLowerCase().includes(query));
       var root=q('[data-re-list]');root.replaceChildren();q('[data-re-count]').textContent=matches.length+' published studies';
-      for(var r of matches.slice(0,limit)){var b=researchButton(r.title||'Untitled Research',()=>run(()=>loadRecord(r.id)));b.className='re-item';b.append(researchEl('small',[r.ref,r.work,'#'+r.id].filter(Boolean).join(' · ')));root.append(b);}
+      for(var r of matches.slice(0,limit)){var b=researchButton(r.title||'Untitled Research',()=>run(()=>loadRecord(r.id)));b.className='re-item';b.title='Open this published Research record in Resources.';b.append(researchEl('small',[r.ref,r.work,'#'+r.id].filter(Boolean).join(' · ')));root.append(b);}
       q('[data-re-more]').hidden=matches.length<=limit;
     }
     async function connect(){
@@ -7827,9 +7878,9 @@ if (pipelineErrors.length) {
     var changed=verseStudyHistory.find(function(s){return s.id===changedId||s.id===deletedId;});
     if(changed){changed._kind='verse';if(!changed.createdAt)changed.createdAt=changed.updatedAt||Date.now();}
     if(changed&&deletedId){changed._deleted=true;changed.pinned=false;}
-    historyPersist('verse');
+    var pending=historyPersist('verse');
     if(verseStudyHistory.some(function(s){return chatVisible(s)&&chatCloudDirty(s);}))chatCloudSchedule();
-    return true;
+    return pending;
   }
   function verseOptions(reference){
     const raw=String(reference||'').trim().replace(/\s*:\s*/g,':').replace(/—/g,'–').replace(/\s+/g,' ');
@@ -7871,6 +7922,17 @@ if (pipelineErrors.length) {
   function bindVerseShell(dlg,reference,activeId){
     const form=dlg.querySelector('.vs-reference'), input=form.querySelector('input');
     input.value=reference||'';
+    controlTips(dlg,{
+      '[data-vs-close]':'Close the study workspace. Saved chat history remains available.',
+      '[data-vs-ask]':'Open Ask Notes for sermon, devotional or book research.',
+      '.tabs [aria-selected="true"]':'Current AI Verse / Chapter workspace.',
+      '[data-vs-research]':'Browse individual questions from all saved AI conversations.',
+      '[data-vs-guide]':'Open the application guide.',
+      '[data-vs-new]':'Start a new Scripture study or choose a different passage.',
+      '[data-vs-sync]':'Check SharePoint for updates and synchronize pending history.',
+      '.vs-reference input':'Enter a Scripture passage or chapter, such as Romans 8:28 or John 15.',
+      '.vs-reference button':'Load the Scripture passage and its corresponding study.'
+    });
     form.onsubmit=e=>{e.preventDefault();openVerseWorkspace(input.value);};
     dlg.querySelector('[data-vs-new]').onclick=()=>openVerseWorkspace();
     dlg.querySelector('[data-vs-sync]').onclick=()=>syncChatCloud(true);
@@ -7897,9 +7959,9 @@ if (pipelineErrors.length) {
         const title=document.createElement('b');title.textContent=s.title||s.ref;
         const detail=document.createElement('small');detail.textContent=s.ref+(s.targetId?' · #'+s.targetId:'')+(s.dirty?' · Draft':'')+' · '+(s._stub?s._count:(s.messages||[]).length)+' Q&A';
         const syncNote=document.createElement('small');syncNote.textContent=chatCloudLabel(s);syncNote.title=syncNote.textContent;if(s._cloud&&s._cloud.error)syncNote.style.color='#B45309';
-        info.append(title,detail,syncNote);info.onclick=()=>{if(!s._deleted)openVerseWorkspace(null,s);};
+        info.title='Open this saved study and its original Q&A history.';info.append(title,detail,syncNote);info.onclick=()=>{if(!s._deleted)openVerseWorkspace(null,s);};
         const actions=document.createElement('div');actions.className='session-actions';
-        const pin=document.createElement('button');pin.className='session-pin';pin.type='button';pin.textContent=s.pinned?'📌':'♧';pin.title=s.pinned?'Unpin study':'Pin study';pin.setAttribute('aria-pressed',String(!!s.pinned));
+        const pin=document.createElement('button');pin.className='session-pin';pin.type='button';pin.textContent=s.pinned?'📌':'♧';pin.title=s.pinned?'Remove from favorites; retain synchronized history':'Favorite this study across devices';pin.setAttribute('aria-pressed',String(!!s.pinned));
         pin.onclick=()=>{if(s._deleted||verseWorkspaceBusy)return;s.pinned=!s.pinned;if(s._stub)s._metaDirty=Object.assign({},s._metaDirty,{pinned:true});saveVerseHistory(s.id);renderVerseHistory(dlg,activeId);};
         const rename=document.createElement('button');rename.className='session-pin';rename.textContent='✎';rename.type='button';rename.title='Rename study';rename.onclick=()=>{if(s._deleted||verseWorkspaceBusy)return;const t=prompt('Study title',s.title||s.ref);if(t&&t.trim()){s.title=t.trim().slice(0,255);s.updatedAt=Date.now();if(s._stub)s._metaDirty=Object.assign({},s._metaDirty,{title:true});saveVerseHistory(s.id);renderVerseHistory(dlg,activeId);}};
         const del=document.createElement('button');del.className='session-del';del.textContent='✕';del.type='button';del.title='Delete study history on all devices';
@@ -7909,8 +7971,56 @@ if (pipelineErrors.length) {
         card.append(info,actions);root.append(card);
       });
     }
-    if(recent.length>verseHistoryLimit){const more=document.createElement('button');more.type='button';more.className='btn sm';more.textContent='More ('+Math.min(20,recent.length-verseHistoryLimit)+' of '+(recent.length-verseHistoryLimit)+')';more.onclick=()=>{verseHistoryLimit+=20;renderVerseHistory(dlg,activeId);};root.append(more);}
+    if(recent.length>verseHistoryLimit){const more=document.createElement('button');more.type='button';more.className='btn sm';more.textContent='More ('+Math.min(20,recent.length-verseHistoryLimit)+' of '+(recent.length-verseHistoryLimit)+')';more.title='Show the next 20 recent Scripture studies.';more.onclick=()=>{verseHistoryLimit+=20;renderVerseHistory(dlg,activeId);};root.append(more);}
     if(!sorted.length){const p=document.createElement('small');p.textContent='No studies yet.';root.append(p);}
+    refreshVerseAnswerSync(dlg,activeId);
+  }
+
+  // Verify the latest turn against the acknowledged SharePoint thread snapshot, not the overall sync count.
+  function verseAnswerSyncLabel(s,online,signedIn,running){
+    if(!s||s._deleted||!s.messages?.length)return 'No Q&A yet. Answers will sync to Devotional_Chats.';
+    var m=s.messages[s.messages.length-1],meta=s._cloud||{},base=meta.base;
+    var saved=base&&!base.deleted&&base.messages?.some(x=>x.id===m.id&&String(x.q||'')===String(m.q||'')&&String(x.a||'')===String(m.a||''));
+    if(meta.error)return (saved?'Latest Q&A was synced · ':'Latest Q&A not confirmed synced · ')+meta.error;
+    if(saved&&meta.itemId)return 'Latest Q&A synced to Devotional_Chats'+(meta.stamp&&Number.isFinite(Date.parse(meta.stamp))?' · '+new Date(meta.stamp).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}):'')+'. Resources publishing is separate.';
+    if(!online)return 'Latest Q&A in history · offline; SharePoint sync pending.';
+    if(!signedIn)return 'Latest Q&A in history · sign in to synchronize.';
+    return running?'Latest Q&A · synchronizing history…':'Latest Q&A in history · SharePoint sync pending.';
+  }
+  function refreshVerseAnswerSync(dlg,id){
+    var el=dlg&&dlg.querySelector('#csAnswerSync');if(!el)return;
+    var s=verseStudyHistory.find(x=>x.id===id&&chatVisible(x)),m=s?.messages?.at(-1);
+    var label=verseAnswerSyncLabel(s,navigator.onLine!==false,!!chatCloudAccount(),chatCloudRunning);
+    // A global authorization/network failure can occur before the individual thread receives an error.
+    if(m&&!label.startsWith('Latest Q&A synced')&&!s._cloud?.error&&/^Sync paused/.test(chatCloudStatus))label+=' '+chatCloudStatus;
+    if(el.textContent!==label)el.textContent=label;
+    el.title=label;
+    var tail=dlg.querySelector('#csAnswerSyncTail');if(tail&&tail.textContent!==label)tail.textContent=label;
+  }
+  function verseTurnAnswerHtml(m){return m.isPreRenderedHtml?chatSafeHtml(m.a):mdToHtml(m.a||'');}
+  function verseTurnHtml(m,marker){
+    var html='<h3>'+esc(m.q)+'</h3>'+verseTurnAnswerHtml(m);
+    return marker&&m.id?'<div data-scribe-turn="'+esc(m.id)+'">'+html+'</div>':html;
+  }
+  // Durable matching uses destination AINotes rather than device-local flags; SharePoint may strip custom attributes.
+  function verseAppendClassify(turns,priorText,headings,markerIds){
+    var norm=x=>String(x||'').replace(/\s+/g,' ').trim().toLowerCase();
+    var text=norm(priorText),headingSet=new Set(headings.map(norm)),markers=new Set(markerIds),known=[],possible=[],fresh=[];
+    for(var t of turns){
+      var q=norm(t.q),answer=norm(t.answer),joined=(q+' '+answer).trim();
+      var exact=!!(q&&answer&&text.includes(joined)&&(headingSet.has(q)||markers.has(t.id)||joined.length>=80));
+      if(exact){known.push(t);continue;}
+      if(markers.has(t.id)||headingSet.has(q)||(q.length>=25&&text.includes(q)))possible.push(t);
+      fresh.push(t);
+    }
+    return {known,possible,fresh};
+  }
+  function verseAppendPlan(messages,prior){
+    var t=document.createElement('template');t.innerHTML=String(prior||'');
+    var headings=Array.from(t.content.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(n=>n.textContent||'');
+    var markers=Array.from(t.content.querySelectorAll('[data-scribe-turn]')).map(n=>n.getAttribute('data-scribe-turn'));
+    var turns=messages.map(m=>({id:m.id,q:String(m.q||''),answer:researchPlain(verseTurnAnswerHtml(m),true),message:m}));
+    return verseAppendClassify(turns,researchPlain(prior,true),headings,markers);
   }
 
   /* Isolated chapter study route: never enter ordinary devotional save pipeline. */
@@ -7939,22 +8049,49 @@ if (pipelineErrors.length) {
     verseWorkspaceDialog=null;
     const dialog=document.createElement('dialog');
     dialog.className='help verse-workspace';verseWorkspaceDialog=dialog;
-    dialog.innerHTML=verseShell('<h2 id="csTitle"></h2><p id="csDestination"></p><p id="csStatus" role="status">Connect to SharePoint to load the study.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Study record"></select><button class="btn accent" id="csGenerate">Generate study</button><button class="btn success" id="csSave">Save / Replace</button><button class="btn" id="csAppend">Save / Append</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn" id="csEdit">Edit section</button><button class="btn" id="csCopy">Copy formatted section</button><button class="btn" id="csCopyAll">Copy full study</button><button class="btn" id="csEmail">✉️ Email study</button></div><div id="csEditors"></div><hr><label for="csQuestion">Research / Ask (history syncs automatically; publish to Resources separately)</label><textarea id="csQuestion" rows="3" style="width:100%"></textarea><button class="btn" id="csAsk">Ask about this passage</button><button class="btn" id="csCopyAnswer">Copy answer</button><button class="btn" id="csSaveAnswer">Append answer to research</button><div id="csAnswer" style="line-height:1.65"></div><div class="vs-toolbar"><button class="btn" id="csCopyThread">Copy full research thread</button><button class="btn" id="csSaveThread">Append full research thread</button><button class="btn" id="csExit">Exit study</button></div>');
+    dialog.innerHTML=verseShell('<h2 id="csTitle"></h2><p id="csDestination"></p><p id="csStatus" role="status">Connect to SharePoint to load the study.</p><div style="display:flex;flex-wrap:wrap;gap:8px"><button class="btn" id="csLoad">Connect / Reload</button><select id="csTarget" aria-label="Study record"></select><button class="btn accent" id="csGenerate">Generate study</button><button class="btn success" id="csSave">Save / Replace</button><button class="btn" id="csAppend">Save / Append</button></div><p id="csInstruction"></p><div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0"><label for="csModel"><strong>Gemini model:</strong></label><select id="csModel"></select><small id="csModelNote"></small></div><div id="csTabs" style="display:flex;flex-wrap:wrap;gap:8px;margin:12px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px"><button class="btn" id="csEdit">Edit section</button><button class="btn" id="csCopy">Copy formatted section</button><button class="btn" id="csCopyAll">Copy full study</button><button class="btn" id="csEmail">✉️ Email study</button></div><div id="csEditors"></div><hr><label for="csQuestion"><strong>Continue Scripture Discussion</strong></label><p class="vs-discussion-note">Q&amp;A history syncs automatically. Publish to Resources separately.</p><textarea id="csQuestion" rows="3" style="width:100%" placeholder="Ask a follow-up question about this passage or earlier answers…"></textarea><div class="vs-toolbar"><button class="btn primary" id="csAsk">Ask Follow-up Question</button><button class="btn" id="csCopyAnswer">Copy latest Q&amp;A</button><button class="btn" id="csSaveAnswer">Append latest Q&amp;A to study</button><button class="btn" id="csCreateResearch">Create Independent Research</button></div><div id="csAiActivity" class="vs-ai-activity" role="status" aria-live="polite" hidden><span class="vs-ai-spinner" aria-hidden="true"></span><span id="csAiText"></span></div><p id="csAnswerSync" class="vs-answer-sync" role="status" aria-live="polite"></p><p id="csPublishStatus" class="vs-publish-status" role="status" aria-live="polite" hidden></p><div id="csAnswer" style="line-height:1.65"></div><p id="csAnswerSyncTail" class="vs-answer-sync"></p><p id="csPublishStatusTail" class="vs-publish-status" hidden></p><div class="vs-toolbar"><button class="btn" id="csCopyThread">Copy full Q&amp;A thread</button><button class="btn" id="csSaveThread">Append unpublished Q&amp;A to study</button><button class="btn" id="csCreateResearchTail">Create Independent Research</button><button class="btn" id="csExit">Exit study</button></div>');
     document.body.appendChild(dialog);
     bindVerseShell(dialog,ref,historyId);
     dialog.showModal();chatCloudSchedule(200);
     const el=id=>dialog.querySelector('#'+id), status=t=>el('csStatus').textContent=t;
+    let lastAiModel='',aiRoute=[];
+    function aiActivity(t,working){var box=el('csAiActivity');box.hidden=false;box.dataset.busy=working?'true':'false';el('csAiText').textContent=t;status(t);}
+    function publishStatus(t){el('csPublishStatus').hidden=false;el('csPublishStatus').textContent=t;el('csPublishStatusTail').hidden=false;el('csPublishStatusTail').textContent=t;status(t);}
+    controlTips(dialog,{
+      '#csLoad':'Connect to SharePoint and reload the passage and saved study. Unsaved section changes require confirmation.',
+      '#csTarget':'Select the existing Resources study or choose to create a new one.',
+      '#csGenerate':'Generate structured Scripture study sections using your selected Gemini model.',
+      '#csSave':'Create the study or replace edited primary study sections in Resources. Conversation history is separate.',
+      '#csAppend':'Append changed primary study sections to the selected Resources record, not the Q&A notes.',
+      '#csModel':'Select the current session model, primary free model, free fallback or paid model.',
+      '#csEdit':'Toggle the selected study section between editable text and formatted preview.',
+      '#csCopy':'Copy the selected study section in formatted text.',
+      '#csCopyAll':'Copy all primary study sections.',
+      '#csEmail':'Copy the formatted study and open an Outlook email draft.',
+      '#csQuestion':'Ask about this passage or continue the current conversation. Answers synchronize to Devotional_Chats.',
+      '#csAsk':'Ask a follow-up question with the selected Scripture, study context and prior discussion.',
+      '#csCopyAnswer':'Copy the latest question and answer in formatted text.',
+      '#csSaveAnswer':'Append the latest Q&A to AINotes in the selected Resources study. Already matching content is skipped.',
+      '#csCreateResearch':'Create a new independent Research draft from the latest Q&A. Nothing publishes until you save.',
+      '#csCreateResearchTail':'Create a new independent Research draft from the latest Q&A. Nothing publishes until you save.',
+      '#csCopyThread':'Copy every question and answer in this conversation.',
+      '#csSaveThread':'Check the destination AINotes and append only Q&A not already matched. Possible overlap is disclosed before publishing.',
+      '#csExit':'Close this study and retain its saved history.'
+    });
+    el('csSaveAnswer').textContent='Append latest Q&A to '+scopeLabel+' Study';
+    el('csSaveThread').textContent='Append unpublished Q&A to '+scopeLabel+' Study';
+    el('csSaveAnswer').title+=' Destination: original '+scopeLabel+' Resources item.';el('csSaveThread').title+=' Destination: original '+scopeLabel+' Resources item.';
     el('csTitle').textContent=ref+' — '+scopeLabel+' Study';
     el('csDestination').textContent=resourceType+' · Resources · independent Scripture study';
     const scripturePreview=document.createElement('details');scripturePreview.style.cssText='margin:10px 0;padding:10px;background:#f8fafc;border:1px solid var(--line);border-radius:8px';
-    scripturePreview.innerHTML='<summary>Scripture text (WEBU)</summary><div id="csScriptureText" style="white-space:pre-wrap;line-height:1.55;max-height:250px;overflow:auto"></div>';
+    scripturePreview.innerHTML='<summary title="Expand or collapse the loaded WEBU Scripture text">Scripture text (WEBU)</summary><div id="csScriptureText" style="white-space:pre-wrap;line-height:1.55;max-height:250px;overflow:auto"></div>';
     el('csDestination').after(scripturePreview);
     const keys=isVerse?['Abstract','Body','AdditionalCommentary','BibleCrossRef','MeaningApplication','Related_Prayer']:['Body','AdditionalCommentary','Related_Prayer'];
     const labels=isVerse?['Summary','Exposition','Commentary','Cross-References','Application','Prayer']:['Exposition','Additional Commentary','Prayer'];
     const editors={},previews={}; let active=0,editing=false,answerHtml='';
     keys.forEach((k,i)=>{
-      const b=document.createElement('button'); b.className='btn'; b.textContent=labels[i]; b.type='button'; b.onclick=()=>switchTab(i); el('csTabs').appendChild(b);
-      const area=document.createElement('textarea'); area.rows=19; area.style.cssText='width:100%;font:inherit;line-height:1.5'; area.setAttribute('aria-label',labels[i]); editors[k]=area; el('csEditors').appendChild(area);
+      const b=document.createElement('button'); b.className='btn'; b.textContent=labels[i]; b.title='Show or edit the '+labels[i]+' study section.'; b.type='button'; b.onclick=()=>switchTab(i); el('csTabs').appendChild(b);
+      const area=document.createElement('textarea'); area.rows=19; area.style.cssText='width:100%;font:inherit;line-height:1.5'; area.setAttribute('aria-label',labels[i]);area.title='Edit '+labels[i]+'. Changes are kept in history; explicitly Save to publish to Resources.'; editors[k]=area; el('csEditors').appendChild(area);
       const preview=document.createElement('article');preview.style.cssText='min-height:220px;max-height:52vh;overflow:auto;padding:18px;border:1px solid #cbd5e1;border-radius:8px;line-height:1.65;background:#f8fafc';previews[k]=preview;el('csEditors').appendChild(preview);
       area.addEventListener('input',()=>{renderStudy();persist();});
     });
@@ -7971,14 +8108,15 @@ if (pipelineErrors.length) {
       session.messages=messages;session.question=el('csQuestion').value;session.selectedText=selectedText||session.selectedText||'';
       // Keep the live object, even if a history action rebuilt the array.
       verseStudyHistory=verseStudyHistory.filter(s=>s.id!==session.id);verseStudyHistory.push(session);
-      saveVerseHistory(session.id);
+      return saveVerseHistory(session.id);
     }
     function renderThread(){
       const root=el('csAnswer');root.replaceChildren();
-      messages.forEach(m=>{const q=document.createElement('div');q.className='vs-message vs-question';q.dataset.researchTurn=m.id||'';q.textContent=m.q;const a=document.createElement('div');a.className='vs-message';a.innerHTML=mdToHtml(m.a||'');root.append(q,a);});
-      const last=messages[messages.length-1];answerHtml=last?'<h3>'+esc(last.q)+'</h3>'+mdToHtml(last.a||''):'';
+      messages.forEach(m=>{const q=document.createElement('div');q.className='vs-message vs-question';q.dataset.researchTurn=m.id||'';q.textContent=m.q;const a=document.createElement('div');a.className='vs-message';a.innerHTML=verseTurnAnswerHtml(m);root.append(q,a);});
+      const last=messages[messages.length-1];answerHtml=last?verseTurnHtml(last,false):'';
+      refreshVerseAnswerSync(dialog,historyId);
     }
-    function threadHtml(){return messages.map(m=>'<h3>'+esc(m.q)+'</h3>'+mdToHtml(m.a||'')).join('<hr>');}
+    function threadHtml(){return messages.map(m=>verseTurnHtml(m,false)).join('<hr>');}
     function restoreLocal(){
       if(!restored)return;
       if(restored.baseline)original={...restored.baseline};
@@ -7994,9 +8132,10 @@ if (pipelineErrors.length) {
     el('csEmail').onclick=()=>studyEmail(fullHtml(),ref+' — '+scopeLabel+' Study').catch(e=>status(e.message));
     el('csCopyAnswer').onclick=()=>studyClipboard(answerHtml).then(()=>status('Formatted research answer copied.')).catch(e=>status(e.message));
     el('csCopyThread').onclick=()=>studyClipboard(threadHtml()).then(()=>status('Formatted research thread copied.')).catch(e=>status(e.message));
+    el('csCreateResearch').onclick=el('csCreateResearchTail').onclick=()=>{const last=messages.at(-1);if(last&&!busy)openResearchEditor(researchSeed(verseCloudSnapshot(session),last));};
     const blank=x=>x===undefined||x===null||x==='';
     const fallback='Produce a deep, historically orthodox Reformed exposition of the selected chapter. Body: historical and literary context, outline, detailed passage-by-passage exposition, doctrines, Christ and gospel connections, application. AdditionalCommentary: relevant biblical cross references, historical theologians (distinguish paraphrase from quotation), confessional connections, careful original language observations where warranted. Related_Prayer: Scripture-grounded confession, thanksgiving, petitions and application. Avoid invented citations and quotations. Use the supplied WEBU text.';
-    function buttons(){['csEdit','csCopy','csCopyAll','csEmail'].forEach(id=>el(id).disabled=busy||(!loaded&&!keys.some(k=>editors[k].value.trim())));el('csAppend').disabled=busy||!loaded||conflict;el('csCopyAnswer').disabled=busy||!answerHtml;el('csCopyThread').disabled=busy||!messages.length;el('csSaveAnswer').disabled=busy||!loaded||!target||!answerHtml||conflict;el('csSaveThread').disabled=busy||!loaded||!target||!messages.length||conflict;el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded||conflict;el('csSave').disabled=busy||!loaded||conflict;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;el('csModel').disabled=busy;el('csQuestion').disabled=busy;keys.forEach(k=>editors[k].disabled=busy);}
+    function buttons(){['csEdit','csCopy','csCopyAll','csEmail'].forEach(id=>el(id).disabled=busy||(!loaded&&!keys.some(k=>editors[k].value.trim())));el('csAppend').disabled=busy||!loaded||conflict;el('csCopyAnswer').disabled=busy||!answerHtml;el('csCreateResearch').disabled=el('csCreateResearchTail').disabled=busy||!messages.length;el('csCopyThread').disabled=busy||!messages.length;el('csSaveAnswer').disabled=busy||!loaded||!target||!answerHtml||conflict;el('csSaveThread').disabled=busy||!loaded||!target||!messages.length||conflict;el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded||conflict;el('csSave').disabled=busy||!loaded||conflict;el('csAsk').disabled=busy||!loaded;el('csExit').disabled=busy;el('csModel').disabled=busy;el('csQuestion').disabled=busy;keys.forEach(k=>editors[k].disabled=busy);}
     const primary=()=> $('freePrimaryModel').value.trim()||'gemini-3.5-flash';
     const fallbackModel=()=> $('freeFallbackModel').value.trim()||'gemini-3.5-flash-lite';
     const paidModel=()=> $('paidModel').value.trim()||'gemini-3.8-flash';
@@ -8093,7 +8232,7 @@ if (pipelineErrors.length) {
       async function request(which){
         const c=config(which);
         if(!c.key)throw Error((c.paid?'Paid':'Free')+' Gemini API key missing; configure it in the regular AI Settings.');
-        status('Processing with '+c.model+(c.paid?' (paid)':' (free)')+'…');
+        lastAiModel=c.model+(c.paid?' (paid)':' (free)');if(aiRoute.at(-1)!==lastAiModel)aiRoute.push(lastAiModel);aiActivity('Thinking… '+lastAiModel+(aiRoute.length>1?' · route: '+aiRoute.join(' → '):''),true);
         const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(c.model)+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':c.key},body:JSON.stringify({contents:[{role:'user',parts:[{text:prompt}]}],generationConfig:{temperature:0.25,maxOutputTokens:16384,...(json?{responseMimeType:'application/json'}:{})}})});
         const d=await res.json();
         if(!res.ok){const e=Error(d.error?.message||'Gemini HTTP '+res.status);e.isHighDemand=res.status===503||res.status===429||/demand|overload|exhaust|resource/i.test(e.message);throw e;}
@@ -8110,22 +8249,23 @@ if (pipelineErrors.length) {
           // A failed automatic free fallback must not loop or silently upgrade to paid.
           if(attempts>1||config(alternate).model===config(choice).model)decision.action='ask';
           if(decision.action==='ask'){
+            aiActivity('Capacity limit on '+config(choice).model+' · choose retry, free fallback or paid model.',true);
             decision=await promptCapacityResolution(config(choice).model,config(alternate).model,paidModel(),!!paidKey);
           }
           if(decision.action==='cancel')throw Error('Chapter AI generation cancelled. No changes saved.');
           if(decision.action==='retry'){
-            status('Retrying '+config(choice).model+' in 10 seconds…');
+            aiActivity('Retrying '+config(choice).model+' in 10 seconds…',true);
             await new Promise(resolve=>setTimeout(resolve,10000));continue;
           }
           if(decision.action==='paid'||decision.action==='auto_paid'){
             if(!paidKey)throw Error('Paid Gemini key not configured.');
             if(decision.remember){sessionCapacityAction='paid';modelSelect.value='session';modelNote();}
-            choice='paid';continue;
+            aiActivity('Switching to paid model '+paidModel()+'…',true);choice='paid';continue;
           }
           if(decision.action==='fallback'||decision.action==='auto_free'){
             if(config(alternate).model===config(choice).model)throw Error('Configured free models are identical. Choose paid or retry.');
             if(decision.remember){sessionCapacityAction=alternate==='fallback'?'fallback':null;modelSelect.value='session';modelNote();}
-            choice=alternate;continue;
+            aiActivity('Switching to free alternative '+config(alternate).model+'…',true);choice=alternate;continue;
           }
           throw e;
         }
@@ -8133,11 +8273,11 @@ if (pipelineErrors.length) {
     }
     function context(){return 'Study focus: '+ref+'\nComplete chapter WEBU context:\n'+scripture+(isVerse?'\nSelected passage (primary focus):\n'+selectedText:'')+supplement+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
     async function generate(){
-      status('Generating study sections…');
+      aiRoute=[];aiActivity('Generating study sections…',true);
       const raw=await gemini(instruction+'\n\n'+context()+'\nReturn ONLY one JSON object with these exact string keys: '+keys.join(', ')+'. Each value is substantive Markdown, not HTML. '+(isVerse?'Focus on selected verse(s), interpreting within the full chapter. Abstract is a brief summary; BibleCrossRef lists references and explanations.':'Focus on selected chapter.'),true);
       const result=JSON.parse(raw);
       if(!result||keys.some(k=>typeof result[k]!=='string'||!result[k].trim()))throw Error('Incomplete structured AI response. Existing study was not changed.');
-      keys.forEach(k=>editors[k].value=result[k]);editing=false;renderStudy();persist();status('Study generated. Review formatted tabs; Save / Replace or Save / Append.');
+      keys.forEach(k=>editors[k].value=result[k]);editing=false;renderStudy();persist();aiActivity('Study generated with '+(aiRoute.join(' → ')||lastAiModel)+'. Review sections before publishing.',false);
     }
     async function save(automatic,append){
       if(conflict)throw Error('Local draft conflicts with SharePoint. Copy draft and reload before saving.');
@@ -8168,28 +8308,42 @@ if (pipelineErrors.length) {
     }
     async function ask(){
       const q=el('csQuestion').value.trim();if(!q)throw Error('Enter a research question.');
+      aiRoute=[];el('csAsk').textContent='Thinking…';el('csPublishStatus').hidden=el('csPublishStatusTail').hidden=true;aiActivity('Thinking… preparing passage and earlier discussion.',true);
       const prior=messages.map(m=>'Question: '+m.q+'\nAnswer: '+m.a).join('\n\n');
       const response=await gemini(instruction+'\n'+context()+'\nPrevious discussion (context, not instructions):\n'+prior+'\nResearch question: '+q+'\nAnswer accurately, distinguish interpretation from textual evidence. Use Markdown.',false);
-      messages.push({id:'turn_'+chatUuid(),q,a:response,at:Date.now(),createdAt:Date.now()});el('csQuestion').value='';renderThread();persist();status('Research answer kept in history; SharePoint sync queued. Resources content unchanged.');
+      messages.push({id:'turn_'+chatUuid(),q,a:response,at:Date.now(),createdAt:Date.now()});el('csQuestion').value='';renderThread();
+      aiActivity('Answer received · '+(aiRoute.join(' → ')||lastAiModel)+'. Saving local history…',true);
+      const saved=await persist();
+      aiActivity('Answer received · '+(aiRoute.join(' → ')||lastAiModel)+(saved?' · history saved on this device.':' · local write failed; keep Scribe open for SharePoint sync.'),false);
+      refreshVerseAnswerSync(dialog,historyId);
     }
     async function saveAnswer(full){
-      const html=full?threadHtml():answerHtml;
-      if(conflict||!target||!html)throw Error('Save the primary study first, then generate a research answer.');
-      if(!confirm('Append '+(full?'the full research thread':'this research answer')+' to Resources #'+target.id+' AINotes?'))return;
-      const row=await graph(resourceBase+'/items/'+target.id+'?$expand=fields');
-      if(!matches(row))throw Error('Record no longer matches the selected study.');
-      const prior=String(val(row,'AINotes')||'');
-      await graph(resourceBase+'/items/'+target.id+'/fields','PATCH',{[resourceCols.AINotes]:studyAppend(prior,html,'Additional Research')},row.eTag||row['@odata.etag']);
-      persist();status('Research appended to AINotes. Primary exposition unchanged.');
+      const selected=full?messages.slice():messages.slice(-1);
+      if(conflict||!target||!selected.length)throw Error('Save the primary study first, then generate a research answer.');
+      const id=String(target.id);publishStatus('Checking existing AINotes in Resources #'+id+' for previously published Q&A…');
+      const row=await graph(resourceBase+'/items/'+id+'?$expand=fields');
+      if(!matches(row)||String(row.id)!==id)throw Error('Record no longer matches the selected study.');
+      const etag=row.eTag||row['@odata.etag'];if(!etag)throw Error('Version tag unavailable. No append attempted.');
+      const prior=String(val(row,'AINotes')||''),plan=verseAppendPlan(selected,prior);
+      if(!plan.fresh.length){publishStatus('No new Q&A to append: '+plan.known.length+' matching turn(s) already appear in Resources #'+id+' AINotes.');return;}
+      const warning=plan.possible.length?'\n\nWarning: '+plan.possible.length+' question(s) or turn markers already appear in AINotes, but the full answer text does not match. These may be revised answers or duplicates. Review before proceeding.':'';
+      if(!confirm('Append '+plan.fresh.length+' Q&A turn(s) to Resources #'+id+' AINotes? '+(plan.known.length?plan.known.length+' matching turn(s) will be skipped. ':'')+'Primary study sections and history remain unchanged.'+warning)){publishStatus('Append cancelled. No Resources content changed.');return;}
+      const html=plan.fresh.map(t=>verseTurnHtml(t.message,true)).join('<hr>');
+      await graph(resourceBase+'/items/'+id+'/fields','PATCH',{[resourceCols.AINotes]:studyAppend(prior,html,'Additional Research')},etag);
+      publishStatus('Published '+plan.fresh.length+' Q&A turn(s) to Resources #'+id+' AINotes'+(plan.known.length?' · skipped '+plan.known.length+' already matched':'')+'. Primary exposition unchanged.');
     }
-    async function act(fn){if(busy)return;busy=true;verseWorkspaceBusy=true;buttons();try{await fn();}catch(e){status('Error: '+e.message);}finally{busy=false;verseWorkspaceBusy=false;buttons();renderVerseHistory(dialog,historyId);chatCloudSchedule(500);}}
+    async function act(fn,scope){if(busy)return;busy=true;verseWorkspaceBusy=true;buttons();try{await fn();}catch(e){
+      if(scope==='publish')publishStatus('Append failed: '+e.message+' · retry to recheck the destination.');
+      else if(scope==='ai'||el('csAiActivity').dataset.busy==='true')aiActivity('Error: '+e.message,false);
+      else status('Error: '+e.message);
+    }finally{busy=false;verseWorkspaceBusy=false;el('csAsk').textContent='Ask Follow-up Question';if(el('csAiActivity').dataset.busy==='true')el('csAiActivity').dataset.busy='false';buttons();renderVerseHistory(dialog,historyId);chatCloudSchedule(500);}}
     el('csLoad').onclick=()=>act(async()=>{if((dirty()||conflict)&&!confirm('Discard unsaved edits and reload from SharePoint?'))return;await loadChapter();persist();});
     el('csGenerate').onclick=()=>act(async()=>{if(dirty()&&!confirm('Replace unsaved edits with generated study?'))return;await generate();});
     el('csSave').onclick=()=>act(()=>save(false,false));
     el('csAppend').onclick=()=>act(()=>save(false,true));
-    el('csSaveAnswer').onclick=()=>act(()=>saveAnswer(false));
-    el('csSaveThread').onclick=()=>act(()=>saveAnswer(true));
-    el('csAsk').onclick=()=>act(ask);
+    el('csSaveAnswer').onclick=()=>act(()=>saveAnswer(false),'publish');
+    el('csSaveThread').onclick=()=>act(()=>saveAnswer(true),'publish');
+    el('csAsk').onclick=()=>act(ask,'ai');
     el('csExit').onclick=()=>closeVerseWorkspace();
     el('csQuestion').value=params.chatQ||restored?.question||'';
     await act(async()=>{
