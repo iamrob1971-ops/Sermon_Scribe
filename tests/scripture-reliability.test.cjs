@@ -1,0 +1,44 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const zlib=require('node:zlib');
+const crypto=require('node:crypto');
+globalThis.crypto ||= crypto.webcrypto;
+const S=require('../scripture/reliability.js');
+const dir=path.join(__dirname,'../scripture');
+const all={};let calls=0;
+for(const f of fs.readdirSync(dir).filter(f=>f.endsWith('.gz')))Object.assign(all,JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(dir,f)))).books);
+globalThis.fetch=async url=>{calls++;const f=url.split('/').pop().split('?')[0];return new Response(fs.readFileSync(path.join(dir,f)));};
+(async()=>{
+ let count=0,chapters=0;
+ for(let b=1;b<=66;b++)for(const c of Object.keys(all[b])){
+   const ref=await S.referenceChapter(b,+c);assert.deepEqual(ref,all[b][c]);count+=Object.keys(ref).length;chapters++;
+ }
+ assert.equal(count,31103);assert.equal(chapters,1189);assert.equal(calls,11);
+ const ref=all[40][11], verse=(n,t=ref[n],extra={})=>({id:String(n),verse:n,rawWebu:t,texts:{WEBU:t,...extra}}), rows=Object.keys(ref).map(n=>verse(+n));
+ const base={book:40,chapter:11,rows,reference:ref,isVerse:true,startVerse:11,endVerse:11};
+ const gap=rows.map(r=>r.verse===7?verse(7,'',{ESV:'other translation'}):r);
+ let p=S.passage({...base,rows:gap});assert.equal(p.ready,true);assert.equal(p.complete,true);assert.deepEqual(p.counts,{stored:29,publisher:1,translation:0,omitted:0,missing:0});assert.equal(p.repairs[0].verse,7);assert.equal(p.repairs[0].eligible,true);assert.equal(p.repairs[0].text,ref[7]);assert.match(p.chapterText,/7 \[WEBU · eBible.org 2026-12-25\]/);assert.equal(p.selectedText,'11 '+ref[11]);
+ p=S.passage({...base,rows:gap,isVerse:false});assert.equal(p.ready,true);
+ p=S.passage({...base,rows:gap,startVerse:7,endVerse:7});assert.match(p.selectedText,/eBible.org/);
+ p=S.passage({...base,rows:gap,reference:null,referenceError:'offline'});assert.equal(p.ready,true);assert.equal(p.counts.translation,1);assert.match(p.chapterText,/7 \[ESV · SharePoint\]/);assert.equal(p.repairs.length,0);
+ const unfillable=rows.filter(r=>![7,30].includes(r.verse));
+ p=S.passage({...base,rows:unfillable,reference:null});assert.equal(p.ready,true);assert.equal(p.complete,false);assert.deepEqual(p.missing.map(r=>r.verse),[7,30]);
+ p=S.passage({...base,rows:unfillable,reference:null,isVerse:false});assert.equal(p.ready,false);
+ p=S.passage({...base,rows:unfillable,reference:null,startVerse:7,endVerse:7});assert.equal(p.ready,false);
+ p=S.passage({...base,rows:unfillable});assert.equal(p.ready,true);assert.equal(p.repairs.every(r=>!r.eligible),true);
+ p=S.passage({...base,rows:[...gap,verse(7,'')]});assert.equal(p.complete,true);assert.equal(p.repairs[0].eligible,false);assert.ok(p.issues.some(x=>x.kind==='duplicate'));
+ p=S.passage({...base,rows:gap.map(r=>r.verse===6?verse(6,'different wording'):r)});assert.equal(p.repairs[0].eligible,false);assert.deepEqual(p.differences,[6]);
+ p=S.passage({...base,rows:gap.map(r=>r.verse===7?{...r,rawWebu:'<img src="x">'}:r)});assert.equal(p.repairs[0].eligible,false);
+ p=S.passage({...base,rows:[],sharePointError:'403'});assert.equal(p.ready,true);assert.equal(p.repairs.every(r=>!r.eligible),true);
+ p=S.passage({...base,rows:gap});const plan=p.repairs[0],cols={BookNum:'BookNum',Chapter:'Chapter',Verse:'Verse',WEBU:'WEBU'},item={id:'7',eTag:'"test-version"',fields:{BookNum:40,Chapter:11,Verse:7,WEBU:'',ESV:'preserve'}};
+ assert.deepEqual(S.repairGuard(item,cols,40,11,plan),{etag:'"test-version"',fields:{WEBU:ref[7]}});
+ assert.throws(()=>S.repairGuard({...item,eTag:null},cols,40,11,plan),/version tag/);
+ assert.throws(()=>S.repairGuard({...item,fields:{...item.fields,WEBU:'already filled'}},cols,40,11,plan),/no longer empty/);
+ assert.throws(()=>S.repairGuard({...item,fields:{...item.fields,Verse:8}},cols,40,11,plan),/identity changed/);
+ const omitted=all[42][17], omitRows=Object.entries(omitted).map(([n,t])=>({id:n,verse:+n,rawWebu:t,texts:{WEBU:t}}));
+ p=S.passage({book:42,chapter:17,rows:omitRows,reference:omitted,isVerse:false});assert.equal(p.complete,true);assert.equal(p.counts.omitted,1);
+ p=S.passage({book:42,chapter:17,rows:omitRows,reference:omitted,isVerse:true,startVerse:36,endVerse:36});assert.equal(p.ready,false);assert.equal(p.repairs.length,0);
+ assert.throws(()=>S.passage({...base,startVerse:31,endVerse:31}),/outside/);
+ console.log('PASS: 66 books, 1189 chapters, 31103 verse keys; publisher checksum loading, Matthew 11 verse/chapter recovery, fallback, gaps, omissions, duplicates, identity, blank-only patch and version guard.');
+})().catch(e=>{console.error(e);process.exitCode=1});

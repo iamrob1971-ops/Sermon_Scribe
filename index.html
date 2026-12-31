@@ -6,6 +6,7 @@
 <title>Sermon &amp; Devotional Scribe</title>
 <!-- Microsoft Authentication Library (MSAL) -->
 <script src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js"></script>
+<script src="./scripture/reliability.js?v=20261231"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -8124,8 +8125,12 @@ if (pipelineErrors.length) {
     el('csTitle').textContent=ref+' — '+scopeLabel+' Study';decorateScriptureReferences(el('csTitle'));
     el('csDestination').textContent=resourceType+' · Resources · independent Scripture study';
     const scripturePreview=document.createElement('details');scripturePreview.style.cssText='margin:10px 0;padding:10px;background:#f8fafc;border:1px solid var(--line);border-radius:8px';
-    scripturePreview.innerHTML='<summary title="Expand or collapse the loaded WEBU Scripture text">Scripture text (WEBU)</summary><div id="csScriptureText" style="white-space:pre-wrap;line-height:1.55;max-height:250px;overflow:auto"></div>';
+    scripturePreview.innerHTML='<summary title="Expand or collapse the selected Scripture text; substituted translations and publisher text are labeled">Scripture text (WEBU preferred)</summary><div id="csScriptureText" style="white-space:pre-wrap;line-height:1.55;max-height:250px;overflow:auto"></div>';
     el('csDestination').after(scripturePreview);
+    const qualityBox=document.createElement('section');qualityBox.style.cssText='margin:10px 0;padding:11px;border:1px solid var(--line);border-radius:8px';qualityBox.hidden=true;
+    qualityBox.innerHTML='<strong>Scripture data quality</strong><p id="csQualitySummary" role="status" style="margin:5px 0"></p><details id="csQualityDetails"><summary>Review Scripture coverage and repairs</summary><div id="csQualityIssues" style="display:grid;gap:6px;margin:8px 0"></div><div id="csQualityRepairs" style="display:grid;gap:8px;margin:8px 0"></div><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"><button type="button" id="csRepair" class="btn success" disabled>Repair selected blank WEBU fields</button><a id="csWebuSource" href="https://ebible.org/details.php?id=engwebu" target="_blank" rel="noopener noreferrer">Publisher reference ↗</a></div><small id="csRepairHint">Publisher text can be used in this study without changing SharePoint. Repairs require review and confirmation.</small></details>';
+    scripturePreview.after(qualityBox);
+    el('csRepair').title='Patch only the reviewed, still-empty WEBU fields in Bible_VerseText_Wide. Other translations and existing text are never replaced.';
     const keys=isVerse?['Abstract','Body','AdditionalCommentary','BibleCrossRef','MeaningApplication','Related_Prayer']:['Body','AdditionalCommentary','Related_Prayer'];
     const labels=isVerse?['Summary','Exposition','Commentary','Cross-References','Application','Prayer']:['Exposition','Additional Commentary','Prayer'];
     const editors={},previews={}; let active=0,editing=false,answerHtml='';
@@ -8139,6 +8144,7 @@ if (pipelineErrors.length) {
     function renderStudy(){keys.forEach((k,j)=>{editors[k].hidden=j!==active||!editing;previews[k].hidden=j!==active||editing;previews[k].innerHTML=sectionHtml(k)||'<p>No study content yet.</p>';decorateScriptureReferences(previews[k]);el('csTabs').children[j].setAttribute('aria-pressed',String(j===active));});el('csEdit').textContent=editing?'Show formatted section':'Edit section';}
     function switchTab(i){hideVerseHover();active=i;editing=false;renderStudy();}
     let loaded=false,busy=false,resourceBase='',records=[],original={},scripture='',selectedText='',supplement='',instructionVerseCount=0,resourceCols={},target=null;
+    let verseBase='',verseCols={},scripturePlan=null,referenceData=null,referenceFailure='',repairSelection=new Set();
     function persist(){
       if(initializing)return;
       const metadata=verseStudyHistory.find(s=>s.id===session.id);
@@ -8189,7 +8195,7 @@ if (pipelineErrors.length) {
     }
     function instructionCaption(){
       const p=getAllPresets()[instructionId], label=p?.label||(instructionId===defaultPreset?'Bible '+scopeLabel+' — Expository & Reformed Deep Dive (built-in)':instructionId+' (unavailable)');
-      el('csInstruction').textContent='Instruction: '+label+(instructionOverride.trim()?' · customized for this study':'')+(instructionFocus.trim()?' · additional focus':'')+(!instructionOverride.trim()&&!presetText(instructionId)?' · choose or enter instructions before generating':'')+(instructionVerseCount?' · '+instructionVerseCount+' WEBU verses loaded':'');
+      el('csInstruction').textContent='Instruction: '+label+(instructionOverride.trim()?' · customized for this study':'')+(instructionFocus.trim()?' · additional focus':'')+(!instructionOverride.trim()&&!presetText(instructionId)?' · choose or enter instructions before generating':'')+(instructionVerseCount?' · '+instructionVerseCount+' Scripture verses loaded':'');
     }
     function refreshInstructionControls(){
       const all=getAllPresets(),ids=[defaultPreset,...Object.keys(all).filter(id=>id!==defaultPreset&&presetText(id))];
@@ -8206,7 +8212,7 @@ if (pipelineErrors.length) {
     focusText.oninput=()=>{instructionFocus=focusText.value;instructionCaption();persist();};
     el('csInstructionReset').onclick=()=>{if(instructionOverride.trim()&&!confirm('Restore the selected preset and discard the custom instruction text?'))return;instructionOverride='';refreshInstructionControls();buttons();persist();};
     refreshInstructionControls();
-    function buttons(){['csEdit','csCopy','csCopyAll','csEmail'].forEach(id=>el(id).disabled=busy||(!loaded&&!keys.some(k=>editors[k].value.trim())));el('csAppend').disabled=busy||!loaded||conflict;el('csCopyAnswer').disabled=busy||!answerHtml;el('csCreateResearch').disabled=el('csCreateResearchTail').disabled=busy||!messages.length;el('csCopyThread').disabled=busy||!messages.length;el('csSaveAnswer').disabled=busy||!loaded||!target||!answerHtml||conflict;el('csSaveThread').disabled=busy||!loaded||!target||!messages.length||conflict;el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!loaded||conflict||!(instructionOverride.trim()||presetText(instructionId));el('csSave').disabled=busy||!loaded||conflict;el('csAsk').disabled=busy||!loaded||!(instructionOverride.trim()||presetText(instructionId));el('csExit').disabled=busy;el('csModel').disabled=busy;el('csQuestion').disabled=busy;[instructionSelect,instructionText,focusText,el('csInstructionReset')].forEach(x=>x.disabled=busy);keys.forEach(k=>editors[k].disabled=busy);}
+    function buttons(){const ready=loaded&&!!scripturePlan?.ready;['csEdit','csCopy','csCopyAll','csEmail'].forEach(id=>el(id).disabled=busy||(!loaded&&!keys.some(k=>editors[k].value.trim())));el('csAppend').disabled=busy||!ready||conflict;el('csCopyAnswer').disabled=busy||!answerHtml;el('csCreateResearch').disabled=el('csCreateResearchTail').disabled=busy||!messages.length;el('csCopyThread').disabled=busy||!messages.length;el('csSaveAnswer').disabled=busy||!ready||!target||!answerHtml||conflict;el('csSaveThread').disabled=busy||!ready||!target||!messages.length||conflict;el('csLoad').disabled=busy;el('csTarget').disabled=busy||!loaded;el('csGenerate').disabled=busy||!ready||conflict||!(instructionOverride.trim()||presetText(instructionId));el('csSave').disabled=busy||!ready||conflict;el('csAsk').disabled=busy||!ready||!(instructionOverride.trim()||presetText(instructionId));el('csExit').disabled=busy;el('csModel').disabled=busy;el('csQuestion').disabled=busy;[instructionSelect,instructionText,focusText,el('csInstructionReset')].forEach(x=>x.disabled=busy);keys.forEach(k=>editors[k].disabled=busy);el('csRepair').disabled=busy||!scripturePlan?.repairs.some(r=>r.eligible&&repairSelection.has(r.verse));el('csQualityRepairs').querySelectorAll('input[type=checkbox]').forEach(x=>x.disabled=busy);}
     const primary=()=> $('freePrimaryModel').value.trim()||'gemini-3.5-flash';
     const fallbackModel=()=> $('freeFallbackModel').value.trim()||'gemini-3.5-flash-lite';
     const paidModel=()=> $('paidModel').value.trim()||'gemini-3.8-flash';
@@ -8229,31 +8235,97 @@ if (pipelineErrors.length) {
     }
     async function pages(url){const rows=[];while(url){const d=await graph(url);rows.push(...(d.value||[]));url=d['@odata.nextLink'];}return rows;}
     const norm=x=>String(x||'').toLowerCase().replace(/[^a-z0-9]/g,'');
-    async function columns(base,names){const cols=await pages(base+'/columns?$top=200');const map={};for(const n of names){const c=cols.find(c=>norm(c.name)===norm(n))||cols.find(c=>norm(c.displayName)===norm(n));if(!c)throw Error('Missing SharePoint column: '+n);map[n]=c.name;}return map;}
+    async function columns(base,names,optional=[]){const cols=await pages(base+'/columns?$top=200');const map={};for(const n of [...names,...optional]){const c=cols.find(c=>norm(c.name)===norm(n))||cols.find(c=>norm(c.displayName)===norm(n));if(!c){if(names.includes(n))throw Error('Missing SharePoint column: '+n);continue;}map[n]=c.name;}return map;}
+    function query(b,c,fields){return b+'/items?$expand=fields($select='+fields.join(',')+')&$filter='+encodeURIComponent('fields/'+c+' eq '+book)+'&$top=500';}
+    async function readScriptureRows(){
+      const rows=await pages(query(verseBase,verseCols.BookNum,Object.values(verseCols)));
+      return rows.filter(r=>Number(r.fields?.[verseCols.BookNum])===book&&Number(r.fields?.[verseCols.Chapter])===chapter).map(r=>{
+        const f=r.fields||{},texts={};
+        for(const version of ['WEBU','ESV','CSB','AMP','MSG'])texts[version]=verseCols[version]?htmlToPlainText(String(f[verseCols[version]]??'')):'';
+        return {id:String(r.id||''),verse:Number(f[verseCols.Verse]),rawWebu:f[verseCols.WEBU],texts};
+      });
+    }
+    function renderQuality(){
+      const p=scripturePlan,summary=el('csQualitySummary'),issues=el('csQualityIssues'),repairs=el('csQualityRepairs');
+      qualityBox.hidden=!p;if(!p)return;
+      const n=p.counts,available=n.stored+n.publisher+n.translation;
+      summary.textContent=(p.complete?'Chapter context complete':'Chapter context incomplete')+' · '+available+' text verses / '+p.expected+' canonical keys · '+n.stored+' SharePoint WEBU'+(n.publisher?' · '+n.publisher+' verified publisher WEBU':'')+(n.translation?' · '+n.translation+' other translation':'')+(n.omitted?' · '+n.omitted+' publisher omission(s)':'')+(n.missing?' · '+n.missing+' unavailable':'')+(p.ready?' · '+scopeLabel+' study ready':' · '+scopeLabel+' study blocked');
+      summary.style.color=p.ready?(p.complete?'#166534':'#92400e'):'#b91c1c';
+      issues.replaceChildren();repairs.replaceChildren();
+      const line=(parent,text)=>{const d=document.createElement('div');d.textContent=text;d.style.cssText='font-size:13px;line-height:1.45';parent.append(d);};
+      if(p.referenceError)line(issues,'Reference unavailable: '+p.referenceError+' · using SharePoint translations where available; no publisher repairs.');
+      if(p.sharePointError)line(issues,'SharePoint Scripture read failed: '+p.sharePointError+' · verified publisher context is temporary; no repairs until SharePoint is readable.');
+      if(p.differences.length)line(issues,'Existing WEBU differs in wording from the publisher reference at verse(s) '+p.differences.join(', ')+'. Existing fields are preserved. Nearby differences block repair.');
+      p.issues.filter(x=>x.kind!=='publisher').forEach(x=>line(issues,(x.verse?'Verse '+x.verse+' — ':'')+x.detail));
+      if(!p.issues.length&&!p.differences.length&&!p.referenceError&&!p.sharePointError)line(issues,'No Scripture coverage issues detected.');
+      repairSelection=new Set(p.repairs.filter(r=>r.eligible).map(r=>r.verse));
+      for(const r of p.repairs){
+        const row=document.createElement('div');row.style.cssText='border:1px solid var(--line);border-radius:7px;padding:9px';
+        const label=document.createElement('label');label.style.cssText='display:flex;align-items:center;gap:7px;font-weight:600;cursor:pointer';
+        if(r.eligible){const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.onchange=()=>{if(cb.checked)repairSelection.add(r.verse);else repairSelection.delete(r.verse);buttons();};label.append(cb);}
+        const title=document.createElement('span');title.textContent=name+' '+chapter+':'+r.verse+' — WEBU'+(r.id?' · SharePoint #'+r.id:'');label.append(title);row.append(label);
+        line(row,r.eligible?'Current value: empty · proposed publisher text:':'Temporary reference only — '+r.reason);
+        const quotation=document.createElement('p');quotation.textContent=r.text;quotation.style.cssText='margin:5px 0 0;white-space:pre-wrap;line-height:1.5';row.append(quotation);repairs.append(row);
+      }
+      el('csRepairHint').textContent=p.repairs.some(r=>r.eligible)?'Verified publisher text is already included in the study. Review and confirm to permanently fill selected blank WEBU fields; no Resources or other translations are changed.':'No confirmed blank WEBU fields eligible for automatic repair. Publisher text and alternate translations, if needed, can be used without saving.';
+      if(p.issues.length||p.differences.length||p.referenceError||p.sharePointError)el('csQualityDetails').open=true;
+      buttons();
+    }
+    async function refreshScripture(){
+      if(!window.ScribeScripture)throw Error('Scripture reliability module not available. Refresh the app after deployment.');
+      const [publisher,sharePoint]=await Promise.allSettled([ScribeScripture.referenceChapter(book,chapter),readScriptureRows()]);
+      referenceData=publisher.status==='fulfilled'?publisher.value:null;
+      referenceFailure=publisher.status==='rejected'?String(publisher.reason?.message||publisher.reason):'';
+      const spError=sharePoint.status==='rejected'?String(sharePoint.reason?.message||sharePoint.reason):'';
+      scripturePlan=ScribeScripture.passage({book,chapter,rows:sharePoint.status==='fulfilled'?sharePoint.value:[],reference:referenceData,referenceError:referenceFailure,sharePointError:spError,isVerse,startVerse,endVerse});
+      scripture=scripturePlan.chapterText;selectedText=isVerse?scripturePlan.selectedText:'';
+      el('csScriptureText').textContent=isVerse?selectedText:scripture;
+      instructionVerseCount=scripturePlan.records.filter(r=>r.text).length;instructionCaption();
+      renderQuality();
+      if(!scripturePlan.ready)throw Error((isVerse?'Selected passage':'Chapter')+' has unavailable Scripture at verse(s) '+(isVerse?scripturePlan.focusMissing:scripturePlan.missing).map(r=>r.verse).join(', ')+'. Review Scripture data quality; generation and save are blocked.');
+    }
+    async function repairScripture(){
+      const plan=scripturePlan?.repairs.filter(r=>r.eligible&&repairSelection.has(r.verse))||[];
+      if(!plan.length)return;
+      if(!confirm('Fill '+plan.length+' reviewed blank WEBU field(s) in Bible_VerseText_Wide for '+name+' '+chapter+'? Only the selected empty fields will be updated. Other translations, Resources, and existing WEBU text are preserved.'))return;
+      status('Rechecking Scripture rows before repair…');
+      // Refresh the chapter rows and verify the exact proposals again before attempting any write.
+      const freshRows=await readScriptureRows();
+      const fresh=ScribeScripture.passage({book,chapter,rows:freshRows,reference:referenceData,referenceError:referenceFailure,isVerse,startVerse,endVerse});
+      const done=[],failed=[];
+      for(const r of plan){
+        try{
+          const candidate=fresh.repairs.find(x=>x.verse===r.verse&&x.id===r.id&&x.text===r.text&&x.eligible);
+          if(!candidate||!/^\d+$/.test(r.id))throw Error('Row is no longer uniquely eligible or already repaired.');
+          const item=await graph(verseBase+'/items/'+r.id+'?$expand=fields');
+          const patch=ScribeScripture.repairGuard(item,verseCols,book,chapter,r);
+          await graph(verseBase+'/items/'+r.id+'/fields','PATCH',patch.fields,patch.etag);
+          done.push(r.verse);
+        }catch(e){failed.push('v'+r.verse+': '+String(e.message||e));}
+      }
+      // Clear cached hover lookups only for this chapter. Do not discard study drafts or target selections.
+      for(const key of Object.keys(verseCache))if(key.startsWith(book+':'+chapter+':'))delete verseCache[key];
+      for(const key of Object.keys(versePending))if(key.startsWith(book+':'+chapter+':'))Promise.resolve(versePending[key]).finally(()=>{delete verseCache[key];}).catch(()=>{});
+      let reloadError='';try{await refreshScripture();persist();}catch(e){reloadError=String(e.message||e);}
+      status('Scripture repair: '+done.length+' SharePoint field(s) updated'+(failed.length?' · '+failed.length+' not updated ('+failed.join('; ')+')':'')+(reloadError?' · Refresh warning: '+reloadError:' · Scripture context refreshed; study draft retained.'));
+    }
     function val(row,k){return (row.fields||{})[resourceCols[k]];}
     function matches(row){return Number(val(row,'BookNum'))===book&&Number(val(row,'Chapter'))===chapter&&String(val(row,'ResourceType'))===resourceType&&(isVerse?Number(val(row,'StartKey'))===start&&Number(val(row,'EndKey'))===end:blank(val(row,'StartKey'))&&blank(val(row,'EndKey')));}
     function dirty(){return keys.some(k=>editors[k].value!==String(original[k+'Text']||''));}
     function choose(id){target=records.find(r=>String(r.id)===String(id))||null;original={};keys.forEach(k=>{original[k]=target?String(val(target,k)||''):'';original[k+'Text']=studyMarkdown(original[k]);editors[k].value=original[k+'Text'];});conflict=false;editing=false;renderStudy();renderThread();buttons();el('csTarget').value=target?String(target.id):'';status(target?'Loaded Resources #'+target.id+'. Saving replaces only edited study fields.':'New '+scopeLabel.toLowerCase()+' record — created only on Save.');}
-    el('csTarget').onchange=()=>{if(dirty()&&!confirm('Discard unsaved chapter edits?')){el('csTarget').value=target?String(target.id):'';return;}choose(el('csTarget').value);persist();};
+    el('csTarget').onchange=()=>{if(dirty()&&!confirm('Discard unsaved '+scopeLabel.toLowerCase()+' edits?')){el('csTarget').value=target?String(target.id):'';return;}choose(el('csTarget').value);persist();};
     async function loadChapter(){
-      loaded=false;buttons();
+      loaded=false;scripturePlan=null;qualityBox.hidden=true;buttons();
       if(!Number.isInteger(book)||book<1||book>66||!Number.isInteger(chapter)||chapter<1||chapter>150)throw Error('Invalid book or chapter.');
       if(isVerse&&(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||Math.floor(start/1000)!==book*1000+chapter||Math.floor(end/1000)!==book*1000+chapter||startVerse<1||end<start))throw Error('Invalid same-chapter canonical verse range.');
       if(typeof msalApp.initialize==='function')await msalApp.initialize();
       const token=await getMsalToken(),site=await resolveSiteId(token);
       const base='https://graph.microsoft.com/v1.0/sites/'+site+'/lists/';
       resourceBase=base+await getListId(token,site,'Resources');
-      const vb=base+await getListId(token,site,'Bible_VerseText_Wide');
+      verseBase=base+await getListId(token,site,'Bible_VerseText_Wide');
       resourceCols=await columns(resourceBase,['Title','BookNum','Chapter','ResourceType','StartKey','EndKey','ScriptureRef','ResourceID','PublishDate','AINotes',...(isVerse?['ScriptureQuote']:[]),...keys]);
-      const vc=await columns(vb,['BookNum','Chapter','Verse','WEBU']);
-      function query(b,c,fields){return b+'/items?$expand=fields($select='+fields.join(',')+')&$filter='+encodeURIComponent('fields/'+c+' eq '+book)+'&$top=500';}
-      const verseRows=await pages(query(vb,vc.BookNum,Object.values(vc)));
-      const verses=verseRows.map(r=>r.fields||{}).filter(f=>Number(f[vc.BookNum])===book&&Number(f[vc.Chapter])===chapter).sort((a,b)=>Number(a[vc.Verse])-Number(b[vc.Verse]));
-      if(!verses.length||verses.some((v,i)=>Number(v[vc.Verse])!==i+1||!String(v[vc.WEBU]||'').trim()))throw Error('No complete WEBU chapter text retrieved; no generation or save.');
-      scripture=verses.map(v=>v[vc.Verse]+' '+htmlToPlainText(String(v[vc.WEBU]))).join('\n');
-      if(isVerse&&endVerse>verses.length)throw Error('Selected verse range is outside the loaded chapter.');
-      selectedText=isVerse?verses.filter(v=>Number(v[vc.Verse])>=startVerse&&Number(v[vc.Verse])<=endVerse).map(v=>v[vc.Verse]+' '+htmlToPlainText(String(v[vc.WEBU]))).join('\n'):'';
-      el('csScriptureText').textContent=isVerse?selectedText:scripture;
+      verseCols=await columns(verseBase,['BookNum','Chapter','Verse','WEBU'],['ESV','CSB','AMP','MSG']);
+      await refreshScripture();
       records=await findRecords();supplement='';
       if(isVerse){
         try{
@@ -8269,7 +8341,6 @@ if (pipelineErrors.length) {
         }catch(ignored){}
       }
       await ensureSharePointInstructions(true);
-      instructionVerseCount=verses.length;
       refreshInstructionControls();
       el('csTarget').replaceChildren(new Option('Create new '+resourceType,''));
       records.forEach(r=>el('csTarget').add(new Option('#'+r.id+' — '+String(val(r,'Title')||ref),String(r.id))));
@@ -8340,17 +8411,17 @@ if (pipelineErrors.length) {
         }
       }
     }
-    function context(){return 'Study focus: '+ref+'\nComplete chapter WEBU context:\n'+scripture+(isVerse?'\nSelected passage (primary focus):\n'+selectedText:'')+supplement+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
+    function context(){return 'Study focus: '+ref+'\n'+(scripturePlan?.complete?'Complete chapter context (publisher-edition verse coverage)':'Partial chapter context — missing verses are explicitly marked')+':\nUnmarked verse text is SharePoint WEBU. Labeled publisher WEBU is exact eBible.org text from '+ScribeScripture.RELEASE+'; other labeled translations are SharePoint text, not WEBU. Preserve translation attribution when quoting. Never invent missing Scripture or supply a quotation for a marked omission.\n'+scripture+(isVerse?'\nSelected passage (primary focus):\n'+selectedText:'')+supplement+'\nExisting study (if any):\n'+keys.map(k=>k+': '+editors[k].value).join('\n\n');}
     async function generate(){
       aiRoute=[];aiActivity('Generating study sections…',true);
-      const raw=await gemini(effectiveInstruction()+'\n\n'+context()+'\nReturn ONLY one JSON object with these exact string keys: '+keys.join(', ')+'. Each value is substantive Markdown, not HTML. '+(isVerse?'Focus on selected verse(s), interpreting within the full chapter. Abstract is a brief summary; BibleCrossRef lists references and explanations.':'Focus on selected chapter.'),true);
+      const raw=await gemini(effectiveInstruction()+'\n\n'+context()+'\nReturn ONLY one JSON object with these exact string keys: '+keys.join(', ')+'. Each value is substantive Markdown, not HTML. '+(isVerse?'Focus on selected verse(s), interpreting within the supplied chapter context; acknowledge any gaps. Abstract is a brief summary; BibleCrossRef lists references and explanations.':'Focus on selected chapter.'),true);
       const result=JSON.parse(raw);
       if(!result||keys.some(k=>typeof result[k]!=='string'||!result[k].trim()))throw Error('Incomplete structured AI response. Existing study was not changed.');
       keys.forEach(k=>editors[k].value=result[k]);editing=false;renderStudy();persist();aiActivity('Study generated with '+(aiRoute.join(' → ')||lastAiModel)+'. Review sections before publishing.',false);
     }
     async function save(automatic,append){
       if(conflict)throw Error('Local draft conflicts with SharePoint. Copy draft and reload before saving.');
-      if(!loaded||keys.some(k=>!editors[k].value.trim()))throw Error('All study sections must contain text.');
+      if(!loaded||!scripturePlan?.ready||keys.some(k=>!editors[k].value.trim()))throw Error('Valid selected Scripture and all study sections are required.');
       const fields={};
       keys.forEach(k=>{const changed=editors[k].value!==original[k+'Text'];if(append&&target&&!changed)return;let draft=editors[k].value;
       if(append&&target&&original[k+'Text']&&draft.startsWith(original[k+'Text']))draft=draft.slice(original[k+'Text'].length).trim();
@@ -8407,6 +8478,7 @@ if (pipelineErrors.length) {
       else status('Error: '+e.message);
     }finally{busy=false;verseWorkspaceBusy=false;el('csAsk').textContent='Ask Follow-up Question';if(el('csAiActivity').dataset.busy==='true')el('csAiActivity').dataset.busy='false';buttons();renderVerseHistory(dialog,historyId);chatCloudSchedule(500);}}
     el('csLoad').onclick=()=>act(async()=>{if((dirty()||conflict)&&!confirm('Discard unsaved edits and reload from SharePoint?'))return;await loadChapter();persist();});
+    el('csRepair').onclick=()=>act(repairScripture);
     el('csGenerate').onclick=()=>act(async()=>{if(dirty()&&!confirm('Replace unsaved edits with generated study?'))return;await generate();});
     el('csSave').onclick=()=>act(()=>save(false,false));
     el('csAppend').onclick=()=>act(()=>save(false,true));
